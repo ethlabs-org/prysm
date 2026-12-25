@@ -83,6 +83,9 @@ func TestUpgradeToPQ_SiblingBranchCommittees(t *testing.T) {
 	slices.Sort(want)
 	require.Equal(t, count-1, len(want))
 	require.Equal(t, false, slices.Contains(want, 0))
+	total, err := helpers.TotalActiveBalance(ctx, second)
+	require.NoError(t, err)
+	require.Equal(t, helpers.TotalBalance(second, want), total)
 
 	active, err = helpers.ActiveValidatorIndices(ctx, second, cfg.PQForkEpoch)
 	require.NoError(t, err)
