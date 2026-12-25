@@ -12,6 +12,7 @@ import (
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/transition"
 	dbtest "github.com/OffchainLabs/prysm/v7/beacon-chain/db/testing"
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/state"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/state/stateutil"
 	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
 	"github.com/OffchainLabs/prysm/v7/config/params"
 	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
@@ -20,6 +21,7 @@ import (
 	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
 	"github.com/OffchainLabs/prysm/v7/runtime/version"
 	"github.com/OffchainLabs/prysm/v7/testing/require"
+	"github.com/OffchainLabs/prysm/v7/time/slots"
 )
 
 func pendingDeposits(t *testing.T, st state.ReadOnlyBeaconState) []*ethpb.PendingDeposit {
@@ -360,4 +362,237 @@ func TestProcessPendingDepositsPQ_NewValidator(t *testing.T) {
 		require.Equal(t, true, uint64(late)*32*increment <= limit*uint64(epoch-activation+1))
 		previous = late
 	}
+}
+
+func lateRequest(validator, key uint64) *enginev1.ValidatorPQRegistrationRequest {
+	return &enginev1.ValidatorPQRegistrationRequest{
+		SourceAddress:   testAddress(validator),
+		ValidatorPubkey: testBLSKey(validator),
+		PqData:          append(testXMSSKey(key), testXMSSKey(key+1<<32)...),
+		SweepThreshold:  []byte{64, 0},
+	}
+}
+
+func register(t *testing.T, st state.BeaconState, requests ...*enginev1.ValidatorPQRegistrationRequest) {
+	applyRequests(t, st, &enginev1.ExecutionRequestsPQ{ValidatorPqRegistrations: requests})
+}
+
+// requireIgnored checks that a request does nothing, also when a valid one for the same key follows it in the block.
+func requireIgnored(t *testing.T, st state.BeaconState, request *enginev1.ValidatorPQRegistrationRequest) {
+	without, with, followed := st.Copy(), st.Copy(), st.Copy()
+	register(t, without)
+	register(t, with, request)
+	require.Equal(t, stateRoot(t, without), stateRoot(t, with))
+
+	valid := lateRequest(255, 1255)
+	copy(valid.PqData, request.PqData[:fieldparams.XMSSPubkeyLength])
+	if _, taken := st.ValidatorIndexByPubkey(stateutil.PadXMSSPubkey(valid.PqData[:fieldparams.XMSSPubkeyLength])); taken || slices.Max(valid.PqData[:32]) == 0 {
+		return
+	}
+	register(t, followed, request, valid)
+	require.Equal(t, len(pendingDeposits(t, st))+1, len(pendingDeposits(t, followed)))
+}
+
+func TestLateRegistration_RequestChecks(t *testing.T) {
+	cfg := params.BeaconConfig()
+	const slashed, poor, exiting, exited, payable = 210, 211, 212, 213, 214
+	refund := leftover(300, 1, 300, 40)
+	st := upgraded(t, hezeState(t, withDeposits(refund), func(s *ethpb.BeaconStateHeze) {
+		s.Validators[slashed].Slashed = true
+		s.Validators[slashed].ExitEpoch, s.Validators[slashed].WithdrawableEpoch = testForkEpoch+1, 9000
+		s.Validators[exiting].ExitEpoch, s.Validators[exiting].WithdrawableEpoch = testForkEpoch+3, testForkEpoch+259
+		s.Validators[exited].ExitEpoch, s.Validators[exited].WithdrawableEpoch = testForkEpoch-3, testForkEpoch+253
+		s.Validators[payable].ExitEpoch, s.Validators[payable].WithdrawableEpoch = 1, testForkEpoch-1
+	}), testForkSlot(t))
+	require.NoError(t, st.UpdateBalancesAtIndex(poor, cfg.MinActivationBalance-1))
+
+	consolidation := lateRequest(200, 1000)
+	consolidation.PqData = append(make([]byte, 32), testBLSKey(5)...)
+	otherSender := lateRequest(200, 1000)
+	otherSender.SourceAddress = testAddress(201)
+	for name, request := range map[string]*enginev1.ValidatorPQRegistrationRequest{
+		"consolidation":         consolidation,
+		"unknown public key":    lateRequest(400, 1000),
+		"registered in time":    lateRequest(5, 1000),
+		"sender":                otherSender,
+		"slashed":               lateRequest(slashed, 1000),
+		"balance":               lateRequest(poor, 1000),
+		"owner of the leftover": lateRequest(300, 1000),
+	} {
+		t.Run(name, func(t *testing.T) { requireIgnored(t, st, request) })
+	}
+
+	require.NoError(t, st.UpdateBalancesAtIndex(poor, cfg.MinActivationBalance))
+	for _, validator := range []uint64{200, poor, exiting, exited, payable} {
+		after := st.Copy()
+		register(t, after, lateRequest(validator, 1000))
+		require.Equal(t, 1, len(pendingDeposits(t, after)))
+	}
+}
+
+// The sweep threshold must cover the effective balance of the old validator.
+func TestLateRegistration_SweepThreshold(t *testing.T) {
+	st := upgradedState(t)
+	v, err := st.ValidatorAtIndex(200)
+	require.NoError(t, err)
+	v.EffectiveBalance = 2048 * increment
+	require.NoError(t, st.UpdateValidatorAtIndex(200, v))
+	require.NoError(t, st.UpdateBalancesAtIndex(200, 2048*increment+5))
+	request := lateRequest(200, 1000)
+	for _, tooLow := range []uint16{0, 32, 2047} {
+		binary.LittleEndian.PutUint16(request.SweepThreshold, tooLow)
+		requireIgnored(t, st, request)
+	}
+	for threshold, maxEffectiveBalance := range map[uint16]uint64{2048: 2048, 2049: 2049, 8192: 8192, 8193: 8192, 65535: 8192} {
+		binary.LittleEndian.PutUint16(request.SweepThreshold, threshold)
+		after := st.Copy()
+		register(t, after, request)
+		deposits := pendingDeposits(t, after)
+		require.Equal(t, 1, len(deposits))
+		require.DeepEqual(t, request.SweepThreshold, deposits[0].WithdrawalCredentials[1:3])
+		finalize(t, after, testForkEpoch)
+		processQueue(t, after)
+		created, err := after.ValidatorAtIndexReadOnly(testValidators)
+		require.NoError(t, err)
+		require.Equal(t, maxEffectiveBalance*increment, created.MaxEffectiveBalance())
+	}
+}
+
+// No two validators can hold one key.
+func TestLateRegistration_DuplicateKeys(t *testing.T) {
+	st := upgradedState(t)
+	requireIgnored(t, st, lateRequest(200, 5)) // Of a validator that registered in time.
+	register(t, st, lateRequest(200, 1000), lateRequest(201, 1000), lateRequest(202, 1001))
+	deposits := pendingDeposits(t, st)
+	require.Equal(t, 2, len(deposits))
+	require.DeepEqual(t, testAddress(200), deposits[0].WithdrawalCredentials[12:])
+	require.DeepEqual(t, testAddress(202), deposits[1].WithdrawalCredentials[12:])
+	require.Equal(t, uint64(0), balanceAt(t, st, 200))
+	require.NotEqual(t, uint64(0), balanceAt(t, st, 201))
+
+	register(t, st, lateRequest(201, 1000), lateRequest(203, 1001)) // In the queue.
+	require.Equal(t, 2, len(pendingDeposits(t, st)))
+	finalize(t, st, testForkEpoch)
+	processQueue(t, st)
+	register(t, st, lateRequest(201, 1000), lateRequest(203, 1001)) // Of a validator that registered late.
+	require.Equal(t, 0, len(pendingDeposits(t, st)))
+	register(t, st, lateRequest(201, 1002))
+	require.Equal(t, 1, len(pendingDeposits(t, st)))
+}
+
+// The balance moves, and nothing else of the old validator changes.
+func TestLateRegistration_MovesBalance(t *testing.T) {
+	st := upgradedState(t)
+	const balance = 33*increment + 7
+	require.NoError(t, st.UpdateBalancesAtIndex(200, balance))
+	require.NoError(t, st.SetSlot(st.Slot()+3))
+	before, err := st.ValidatorAtIndex(200)
+	require.NoError(t, err)
+	register(t, st, lateRequest(200, 1000), lateRequest(200, 1001))
+	require.DeepEqual(t, []*ethpb.PendingDeposit{lateDeposit(1000, 200, balance, 64, st.Slot())}, pendingDeposits(t, st))
+	require.Equal(t, uint64(0), balanceAt(t, st, 200))
+	after, err := st.ValidatorAtIndex(200)
+	require.NoError(t, err)
+	require.DeepEqual(t, before, after)
+	requireIgnored(t, st, lateRequest(200, 1002))
+	requireLookups(t, st)
+}
+
+// A validator holds a key on one branch, and a new validator holds the same key on the other.
+func TestLateRegistration_OneKeyAtTwoIndices(t *testing.T) {
+	db := dbtest.SetupDB(t)
+	parent := hezeState(t)
+	key := registeredKey(1000)
+	registered := branchWithDeposits(t, parent, leftover(300, 1, 1, 32), leftover(301, 1, 1, 32))
+	registrations, err := registered.ValidatorPQRegistrations()
+	require.NoError(t, err)
+	require.Equal(t, testRegistered, len(registrations))
+	written, err := registered.SetValidatorPQRegistration(hezeRegistration(200, 1000, 0))
+	require.NoError(t, err)
+	require.Equal(t, true, written)
+	missed := branchOf(t, parent)
+
+	requireRegistered := func(st state.BeaconState) {
+		index, ok := st.ValidatorIndexByPubkey(key)
+		require.Equal(t, true, ok)
+		require.Equal(t, primitives.ValidatorIndex(200), index)
+		require.Equal(t, leftoverKey(leftover(300, 1, 1, 32)), st.PubkeyAtIndex(testValidators))
+		requireIgnored(t, st, lateRequest(200, 1000))
+		requireIgnored(t, st, lateRequest(201, 1000))
+		requireLookups(t, st)
+	}
+	requireCreated := func(st state.BeaconState) {
+		index, ok := st.ValidatorIndexByPubkey(key)
+		require.Equal(t, true, ok)
+		require.Equal(t, primitives.ValidatorIndex(testValidators), index)
+		require.Equal(t, key, st.PubkeyAtIndex(testValidators))
+		require.Equal(t, derivedKey(200), st.PubkeyAtIndex(200))
+		requireIgnored(t, st, lateRequest(201, 1000))
+		requireLookups(t, st)
+	}
+	create := func(st state.BeaconState) {
+		requireLookups(t, st) // Nobody holds the key yet.
+		register(t, st, lateRequest(200, 1000))
+		finalize(t, st, testForkEpoch+1)
+		processQueue(t, st)
+		requireCreated(st)
+	}
+
+	// The new validator exists before the other branch is upgraded or loaded.
+	x := upgraded(t, missed, testForkSlot(t))
+	early := x.Copy()
+	create(x)
+	for range 2 {
+		y := upgraded(t, registered, testForkSlot(t))
+		for _, st := range []state.BeaconState{y, fromDisk(t, db, y), fromSSZ(t, y), y.Copy()} {
+			requireRegistered(st)
+			requireCreated(x)
+			requireCreated(fromDisk(t, db, x))
+			requireCreated(fromSSZ(t, x))
+		}
+	}
+	// And after it, from states that share a map with x and from states that do not.
+	for _, st := range []state.BeaconState{early, fromDisk(t, db, early), fromSSZ(t, early), upgraded(t, missed, testForkSlot(t)+1)} {
+		create(st)
+		requireCreated(x)
+	}
+}
+
+// No validator is created while finality is stalled. Then the queue is applied in order, up to the limit per epoch.
+func TestLateRegistration_FinalityStall(t *testing.T) {
+	st := upgradedState(t)
+	cfg := params.BeaconConfig().Copy()
+	cfg.MaxPendingDepositsPerEpochPQ = 20 // Fewer than the unregistered validators of the test.
+	params.OverrideBeaconConfig(cfg)
+	advance := func(finalized primitives.Epoch) {
+		epoch := slots.ToEpoch(st.Slot()) + 1
+		var err error
+		st, err = transition.ProcessSlots(t.Context(), st, cfg.SlotsPerEpoch.Mul(uint64(epoch)))
+		require.NoError(t, err)
+		require.NoError(t, st.SetLatestBlockHeader(newBlockHeader(st.Slot())))
+		finalize(t, st, finalized)
+	}
+	const perEpoch, epochs = 9, 6
+	registered := uint64(0)
+	for range epochs {
+		for range perEpoch {
+			register(t, st, lateRequest(testRegistered+registered, 1000+registered))
+			registered++
+		}
+		advance(testForkEpoch - 1)
+		require.Equal(t, testValidators, st.NumValidators())
+		require.Equal(t, int(registered), len(pendingDeposits(t, st)))
+	}
+	// The first two epochs of registrations become final, then all of them.
+	for _, want := range []struct {
+		finalized primitives.Epoch
+		created   int
+	}{{testForkEpoch + 1, 0}, {testForkEpoch + 1, 18}, {testForkEpoch + epochs, 18}, {testForkEpoch + epochs, 38}, {testForkEpoch + epochs, 54}, {testForkEpoch + epochs, 54}} {
+		advance(want.finalized)
+		require.Equal(t, testValidators+want.created, st.NumValidators())
+	}
+	for i := range registered {
+		require.Equal(t, registeredKey(1000+i), st.PubkeyAtIndex(primitives.ValidatorIndex(testValidators+i)))
+	}
+	requireLookups(t, st)
 }

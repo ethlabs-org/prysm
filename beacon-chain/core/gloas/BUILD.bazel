@@ -17,6 +17,7 @@ go_library(
         "proposer_lookahead.go",
         "upgrade.go",
         "upgrade_pq.go",
+        "validator_pq_registration_request_pq.go",
         "withdrawals.go",
     ],
     importpath = "github.com/OffchainLabs/prysm/v7/beacon-chain/core/gloas",

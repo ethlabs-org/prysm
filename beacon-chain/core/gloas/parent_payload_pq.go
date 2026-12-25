@@ -35,5 +35,8 @@ func ApplyParentExecutionPayloadPQ(ctx context.Context, st state.BeaconState, re
 	if reqs == nil {
 		reqs = &enginev1.ExecutionRequestsPQ{}
 	}
-	return ApplyParentExecutionPayload(ctx, st, reqs.Gloas())
+	if err := ApplyParentExecutionPayload(ctx, st, reqs.Gloas()); err != nil {
+		return err
+	}
+	return errors.Wrap(processValidatorPQRegistrationRequests(st, reqs.ValidatorPqRegistrations), "could not process validator pq registration requests")
 }
