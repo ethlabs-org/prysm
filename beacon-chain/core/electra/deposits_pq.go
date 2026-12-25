@@ -54,17 +54,28 @@ func applyPendingDepositPQ(st state.BeaconState, deposit *ethpb.PendingDeposit) 
 	if len(deposit.WithdrawalCredentials) > 0 && deposit.WithdrawalCredentials[0] == params.BeaconConfig().BLSWithdrawalPrefixByte {
 		return nil
 	}
-	val, maxEffectiveBalance := validatorFromDepositPQ(pubkey[:], deposit.WithdrawalCredentials, deposit.Amount)
+	exitEpoch := params.BeaconConfig().FarFutureEpoch
 	// A legacy key can never sign, so its validator is exited at once without using exit churn.
 	if helpers.IsLegacyPubkey(deposit.PublicKey) {
-		epoch := slots.ToEpoch(st.Slot())
-		val.ExitEpoch = epoch
-		val.WithdrawableEpoch = epoch + params.BeaconConfig().MinValidatorWithdrawabilityDelay
+		exitEpoch = slots.ToEpoch(st.Slot())
 	}
-	if err := st.AppendValidatorPQ(val, depositVRFRootPQ(deposit), maxEffectiveBalance); err != nil {
+	return AddValidatorToRegistryPQ(st, pubkey, depositVRFRootPQ(deposit), deposit.WithdrawalCredentials, deposit.Amount, exitEpoch)
+}
+
+// Spec: add_validator_to_registry
+func AddValidatorToRegistryPQ(
+	st state.BeaconState, pubkey [fieldparams.BLSPubkeyLength]byte, vrfRoot [fieldparams.VRFNodeLength]byte,
+	withdrawalCredentials []byte, amount uint64, exitEpoch primitives.Epoch,
+) error {
+	val, maxEffectiveBalance := validatorFromDepositPQ(pubkey[:], withdrawalCredentials, amount)
+	if exitEpoch != params.BeaconConfig().FarFutureEpoch {
+		val.ExitEpoch = exitEpoch
+		val.WithdrawableEpoch = exitEpoch + params.BeaconConfig().MinValidatorWithdrawabilityDelay
+	}
+	if err := st.AppendValidatorPQ(val, vrfRoot, maxEffectiveBalance); err != nil {
 		return err
 	}
-	if err := st.AppendBalance(deposit.Amount); err != nil {
+	if err := st.AppendBalance(amount); err != nil {
 		return err
 	}
 	if err := st.AppendInactivityScore(0); err != nil {

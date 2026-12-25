@@ -6,11 +6,11 @@ import (
 	"encoding/binary"
 	"slices"
 
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/electra"
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/helpers"
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/pq"
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/state"
 	state_native "github.com/OffchainLabs/prysm/v7/beacon-chain/state/state-native"
-	"github.com/OffchainLabs/prysm/v7/beacon-chain/state/stateutil"
 	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
 	"github.com/OffchainLabs/prysm/v7/config/params"
 	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
@@ -36,7 +36,6 @@ func UpgradeToPQ(ctx context.Context, beaconState state.BeaconState) (state.Beac
 	validators, legacy := upgradedValidators(pre, finalizedSlot)
 	processUpgradeConsolidations(pre, validators, legacy, finalizedSlot, epoch)
 	initiateLegacyValidatorExits(pre, validators, legacy, epoch)
-	updateUpgradedEffectiveBalances(validators, pre.Balances)
 
 	registeredBuilders := eligibleBuilderPQRegistrations(pre)
 	quorum, err := builderQuorumThreshold(ctx, beaconState)
@@ -77,12 +76,10 @@ func UpgradeToPQ(ctx context.Context, beaconState state.BeaconState) (state.Beac
 		NextWithdrawalIndex:           pre.NextWithdrawalIndex,
 		NextWithdrawalValidatorIndex:  pre.NextWithdrawalValidatorIndex,
 		HistoricalSummaries:           pre.HistoricalSummaries,
-		DepositBalanceToConsume:       pre.DepositBalanceToConsume,
 		ExitBalanceToConsume:          pre.ExitBalanceToConsume,
 		EarliestExitEpoch:             pre.EarliestExitEpoch,
 		ConsolidationBalanceToConsume: pre.ConsolidationBalanceToConsume,
 		EarliestConsolidationEpoch:    pre.EarliestConsolidationEpoch,
-		PendingDeposits:               upgradedPendingDeposits(beaconState, pre, validators),
 		// Spec: process_legacy_partial_withdrawals
 		PendingPartialWithdrawals: slices.DeleteFunc(pre.PendingPartialWithdrawals, func(w *ethpb.PendingPartialWithdrawal) bool {
 			return legacy[w.Index]
@@ -101,6 +98,12 @@ func UpgradeToPQ(ctx context.Context, beaconState state.BeaconState) (state.Beac
 	post, err := state_native.NewUnsafe(s)
 	if err != nil {
 		return nil, errors.Wrap(err, "could not initialize PQ state")
+	}
+	if err := processLegacyDeposits(beaconState, pre.PendingDeposits, post); err != nil {
+		return nil, errors.Wrap(err, "could not process legacy deposits")
+	}
+	if err := electra.ProcessEffectiveBalanceUpdates(post); err != nil {
+		return nil, errors.Wrap(err, "could not process effective balance updates")
 	}
 
 	if err := pq.InitializeAttestingSets(post); err != nil {
@@ -269,20 +272,6 @@ func initiateLegacyValidatorExits(pre *ethpb.BeaconStateHeze, validators []*ethp
 	}
 }
 
-// Spec: process_effective_balance_updates at Izar
-func updateUpgradedEffectiveBalances(validators []*ethpb.ValidatorPQ, balances []uint64) {
-	cfg := params.BeaconConfig()
-	hysteresis := cfg.EffectiveBalanceIncrement / cfg.HysteresisQuotient
-	downward := hysteresis * cfg.HysteresisDownwardMultiplier
-	upward := hysteresis * cfg.HysteresisUpwardMultiplier
-	for i, v := range validators {
-		balance := balances[i]
-		if balance+downward < v.EffectiveBalance || v.EffectiveBalance+upward < balance {
-			v.EffectiveBalance = min(balance-balance%cfg.EffectiveBalanceIncrement, v.MaxEffectiveBalance)
-		}
-	}
-}
-
 // Spec: upgrade_builders_to_izar
 func upgradedBuilders(pre *ethpb.BeaconStateHeze, registered map[[fieldparams.BLSPubkeyLength]byte][]byte, epoch primitives.Epoch) []*ethpb.BuilderPQ {
 	builders := make([]*ethpb.BuilderPQ, len(pre.Builders))
@@ -307,23 +296,30 @@ func upgradedBuilders(pre *ethpb.BeaconStateHeze, registered map[[fieldparams.BL
 }
 
 // Spec: process_legacy_deposits
-func upgradedPendingDeposits(preState state.ReadOnlyBeaconState, pre *ethpb.BeaconStateHeze, validators []*ethpb.ValidatorPQ) []*ethpb.PendingDeposit {
-	deposits := make([]*ethpb.PendingDeposit, 0, len(pre.PendingDeposits))
-	for _, d := range pre.PendingDeposits {
-		if idx, ok := preState.ValidatorIndexByPubkey(bytesutil.ToBytes48(d.PublicKey)); ok {
-			key := stateutil.PadXMSSPubkey(validators[idx].PublicKey)
-			deposits = append(deposits, &ethpb.PendingDeposit{
-				PublicKey:             key[:],
-				WithdrawalCredentials: d.WithdrawalCredentials,
-				Amount:                d.Amount,
-				Signature:             d.Signature,
-				Slot:                  d.Slot,
-			})
-		} else if helpers.IsLegacyPubkey(d.PublicKey) {
-			deposits = append(deposits, d)
+func processLegacyDeposits(preState state.ReadOnlyBeaconState, deposits []*ethpb.PendingDeposit, post state.BeaconState) error {
+	created := make(map[[fieldparams.BLSPubkeyLength]byte]primitives.ValidatorIndex)
+	for _, d := range deposits {
+		index, ok := preState.ValidatorIndexByPubkey(bytesutil.ToBytes48(d.PublicKey))
+		if !ok {
+			// Do not create validators with BLS withdrawal credentials.
+			if d.WithdrawalCredentials[0] == params.BeaconConfig().BLSWithdrawalPrefixByte {
+				continue
+			}
+			pubkey := helpers.LegacyDepositPubkey(d.PublicKey, d.WithdrawalCredentials)
+			if index, ok = created[pubkey]; !ok {
+				created[pubkey] = primitives.ValidatorIndex(post.NumValidators())
+				vrfRoot := helpers.LegacyVRFRoot(d.PublicKey)
+				if err := electra.AddValidatorToRegistryPQ(post, pubkey, vrfRoot, d.WithdrawalCredentials, d.Amount, slots.ToEpoch(post.Slot())); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		if err := helpers.IncreaseBalance(post, index, d.Amount); err != nil {
+			return err
 		}
 	}
-	return deposits
+	return nil
 }
 
 func isRegisteredBuilderPayment(pre *ethpb.BeaconStateHeze, registered map[[fieldparams.BLSPubkeyLength]byte][]byte, payment *ethpb.BuilderPendingPayment) bool {
