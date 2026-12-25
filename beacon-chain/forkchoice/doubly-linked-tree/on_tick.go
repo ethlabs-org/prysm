@@ -42,5 +42,10 @@ func (f *ForkChoice) NewSlot(ctx context.Context, slot primitives.Slot) error {
 	if err := f.updateUnrealizedCheckpoints(ctx); err != nil {
 		return errors.Wrap(err, "could not update unrealized checkpoints")
 	}
+	if f.countsVotersOnly() && !f.votersOnly {
+		if err := f.updateJustifiedBalances(ctx, f.store.justifiedCheckpoint.Root); err != nil {
+			return errors.Wrap(err, "could not update justified balances")
+		}
+	}
 	return f.store.prune(ctx)
 }

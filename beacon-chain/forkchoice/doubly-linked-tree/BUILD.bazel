@@ -60,6 +60,7 @@ go_test(
         "node_test.go",
         "on_tick_test.go",
         "optimistic_sync_test.go",
+        "pq_test.go",
         "proposer_boost_test.go",
         "reorg_late_blocks_test.go",
         "store_test.go",

@@ -60,6 +60,11 @@ func (m *StateManager) StateByRootNoCopy(_ context.Context, blockRoot [32]byte) 
 	return m.StatesByRoot[blockRoot], nil
 }
 
+// VoterBalancesByRoot --
+func (*StateManager) VoterBalancesByRoot(_ context.Context, _ [32]byte, _ primitives.Epoch) ([]uint64, uint64, error) {
+	return []uint64{}, 0, nil
+}
+
 // ActiveNonSlashedBalancesByRoot --
 func (*StateManager) ActiveNonSlashedBalancesByRoot(_ context.Context, _ [32]byte) ([]uint64, error) {
 	return []uint64{}, nil

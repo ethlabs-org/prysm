@@ -53,6 +53,7 @@ type StateManager interface {
 	StateByRoot(ctx context.Context, blockRoot [32]byte) (state.BeaconState, error)
 	StateByRootNoCopy(ctx context.Context, blockRoot [32]byte) (state.ReadOnlyBeaconState, error)
 	ActiveNonSlashedBalancesByRoot(context.Context, [32]byte) ([]uint64, error)
+	VoterBalancesByRoot(ctx context.Context, blockRoot [32]byte, justified primitives.Epoch) ([]uint64, uint64, error)
 	StateByRootIfCachedNoCopy(blockRoot [32]byte) state.ReadOnlyBeaconState
 	StateByRootInitialSync(ctx context.Context, blockRoot [32]byte) (state.BeaconState, error)
 	FinalizedReadOnlyBalances() NilCheckableReadOnlyBalances
@@ -71,6 +72,7 @@ type State struct {
 	migratedSlot            primitives.Slot // guarded by migrationLock after initialization
 	fc                      forkchoice.ForkChoicer
 	archive                 *archiveState
+	voterBalances           voterBalances
 }
 
 // archiveState tracks whether an archive node is still regenerating history.

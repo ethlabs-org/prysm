@@ -4,6 +4,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/helpers"
@@ -122,8 +123,23 @@ func (s *State) ActiveNonSlashedBalancesByRoot(ctx context.Context, blockRoot [3
 	return balances, nil
 }
 
+// voterBalances holds the last result of VoterBalancesByRoot.
+type voterBalances struct {
+	lock            sync.Mutex
+	root            [32]byte
+	epoch           primitives.Epoch
+	balances        []uint64
+	committeeWeight uint64
+}
+
 // Spec: get_fork_choice_indices
 func (s *State) VoterBalancesByRoot(ctx context.Context, blockRoot [32]byte, justified primitives.Epoch) ([]uint64, uint64, error) {
+	last := &s.voterBalances
+	last.lock.Lock()
+	defer last.lock.Unlock()
+	if last.balances != nil && last.root == blockRoot && last.epoch == justified {
+		return last.balances, last.committeeWeight, nil
+	}
 	st, err := s.StateByRootNoCopy(ctx, blockRoot)
 	if err != nil {
 		return nil, 0, err
@@ -159,7 +175,9 @@ func (s *State) VoterBalancesByRoot(ctx context.Context, blockRoot [32]byte, jus
 			total += val.EffectiveBalance()
 		}
 	}
-	return balances, total / uint64(params.BeaconConfig().SlotsPerEpoch), nil
+	last.root, last.epoch = blockRoot, justified
+	last.balances, last.committeeWeight = balances, total/uint64(params.BeaconConfig().SlotsPerEpoch)
+	return last.balances, last.committeeWeight, nil
 }
 
 // StateByRootInitialSync retrieves the state from the DB for the initial syncing phase.

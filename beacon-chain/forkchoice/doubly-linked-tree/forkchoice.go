@@ -89,6 +89,10 @@ func (f *ForkChoice) ProcessAttestation(ctx context.Context, validatorIndices []
 	_, span := trace.StartSpan(ctx, "doublyLinkedForkchoice.ProcessAttestation")
 	defer span.End()
 
+	// Spec: validate_on_attestation, a vote with a target before the PQ fork does not count after it.
+	if slots.ToEpoch(slot) < params.BeaconConfig().PQForkEpoch && f.pqUpgradeStarted() {
+		return
+	}
 	if payloadStatus && slots.ToEpoch(slot) >= params.BeaconConfig().GloasForkEpoch {
 		// Same-slot attestations cannot vote payload present (validate_on_attestation).
 		if en, ok := f.store.emptyNodeByRoot[blockRoot]; ok && en.node != nil && en.node.slot == slot {

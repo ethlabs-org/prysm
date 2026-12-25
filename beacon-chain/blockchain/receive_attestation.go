@@ -66,6 +66,21 @@ func (s *Service) VerifyLmdFfgConsistency(ctx context.Context, a ethpb.Att) erro
 	return nil
 }
 
+// prepareVoterBalances computes the balances for the first slot of the PQ fork ahead of it.
+func (s *Service) prepareVoterBalances(slot primitives.Slot) {
+	const slotsAhead = 4
+	forkEpoch := params.BeaconConfig().PQForkEpoch
+	if slots.ToEpoch(slot) >= forkEpoch || slots.ToEpoch(slot+slotsAhead) < forkEpoch {
+		return
+	}
+	s.cfg.ForkChoiceStore.RLock()
+	root := s.cfg.ForkChoiceStore.UnrealizedJustifiedCheckpoint().Root
+	s.cfg.ForkChoiceStore.RUnlock()
+	if _, _, err := s.cfg.StateGen.VoterBalancesByRoot(s.ctx, s.ensureRootNotZeros(root), forkEpoch); err != nil {
+		log.WithError(err).Warning("Could not prepare the voter balances for the PQ upgrade")
+	}
+}
+
 // This routine processes fork choice attestations from the pool to account for validator votes and fork choice.
 func (s *Service) spawnProcessAttestationsRoutine() {
 	go func() {
@@ -109,6 +124,7 @@ func (s *Service) spawnProcessAttestationsRoutine() {
 						log.WithError(err).Error("Could not process new slot")
 					}
 					s.cfg.ForkChoiceStore.Unlock()
+					go s.prepareVoterBalances(slotInterval.Slot)
 
 					s.UpdateHead(s.ctx, slotInterval.Slot)
 

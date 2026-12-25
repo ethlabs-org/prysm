@@ -20,6 +20,7 @@ type ForkChoice struct {
 	justifiedBalances   []uint64                    // tracks individual validator's last justified balances.
 	balancesByRoot      forkchoice.BalancesByRooter // handler to obtain balances for the state with a given root
 	voterBalancesByRoot forkchoice.VoterBalancesByRooter
+	votersOnly          bool // tracks if the last justified balances are those of voterBalancesByRoot.
 }
 
 var _ forkchoice.ForkChoicer = (*ForkChoice)(nil)
