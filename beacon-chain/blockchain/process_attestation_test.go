@@ -2,6 +2,7 @@ package blockchain
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/state"
 	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
 	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/blocks"
 	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
 	"github.com/OffchainLabs/prysm/v7/crypto/bls"
 	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
@@ -510,6 +512,107 @@ func TestService_GetRecentPreState_NextEpochNonHeadTargetForkBoundary(t *testing
 	service, _ := minimalTestService(t)
 	setupRecentPreStateChain(t, service, []recentPreStateBlock{{31, 'A', 0}, {40, 'B', 'A'}, {50, 'H', 'B'}}, 'H', 50)
 	require.IsNil(t, service.getRecentPreState(t.Context(), &ethpb.Checkpoint{Epoch: 2, Root: []byte{'B', 31: 0}}))
+}
+
+// Two branches split at the last block before the PQ fork and have other committees in its first epoch.
+func TestService_OnAttestation_PQForkEpochOnOtherBranch(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+	params.SetGenesisFork(t, params.BeaconConfig(), version.Heze)
+	cfg := params.BeaconConfig().Copy()
+	cfg.PQForkEpoch = 3
+	cfg.InitializeForkSchedule()
+	params.OverrideBeaconConfig(cfg)
+	helpers.ClearCache()
+	t.Cleanup(helpers.ClearCache)
+	ctx := t.Context()
+	forkSlot := cfg.SlotsPerEpoch.Mul(uint64(cfg.PQForkEpoch))
+
+	const count = 256
+	preState := func(slot primitives.Slot, root byte, registered uint64) state.BeaconState {
+		st, err := util.NewBeaconStateHeze(func(s *ethpb.BeaconStateHeze) error {
+			s.Slot = slot
+			s.LatestExecutionPayloadBid.Slot = slot
+			s.LatestBlockHeader = util.HydrateBeaconHeader(&ethpb.BeaconBlockHeader{Slot: slot, BodyRoot: bytesutil.PadTo([]byte{root}, 32)})
+			for i := range uint64(count) {
+				key := bytesutil.PadTo(bytesutil.Bytes8(i+1), fieldparams.BLSPubkeyLength)
+				credentials := make([]byte, fieldparams.RootLength)
+				credentials[0] = cfg.ETH1AddressWithdrawalPrefixByte
+				s.Validators = append(s.Validators, &ethpb.Validator{
+					PublicKey:             key,
+					WithdrawalCredentials: credentials,
+					EffectiveBalance:      cfg.MinActivationBalance,
+					ExitEpoch:             cfg.FarFutureEpoch,
+					WithdrawableEpoch:     cfg.FarFutureEpoch,
+				})
+				s.Balances = append(s.Balances, cfg.MinActivationBalance)
+				s.InactivityScores = append(s.InactivityScores, 0)
+				s.PreviousEpochParticipation = append(s.PreviousEpochParticipation, 0)
+				s.CurrentEpochParticipation = append(s.CurrentEpochParticipation, 0)
+				if i < registered {
+					s.ValidatorPqRegistrations = append(s.ValidatorPqRegistrations, &ethpb.ValidatorPQRegistration{
+						ValidatorIndex: primitives.ValidatorIndex(i),
+						TargetIndex:    primitives.ValidatorIndex(i),
+						PqData:         bytesutil.PadTo(bytesutil.Bytes8(i+1), fieldparams.ValidatorPQDataLength),
+						SweepThreshold: make([]byte, fieldparams.SweepThresholdLength),
+					})
+				}
+			}
+			return nil
+		})
+		require.NoError(t, err)
+		return st
+	}
+	upgraded := func(st state.BeaconState) state.BeaconState {
+		st, err := transition.ProcessSlots(ctx, st.Copy(), forkSlot)
+		require.NoError(t, err)
+		require.Equal(t, version.PQ, st.Version())
+		return st
+	}
+	committeeAt := func(st state.ReadOnlyBeaconState, slot primitives.Slot) []primitives.ValidatorIndex {
+		committee, err := helpers.BeaconCommitteeFromState(ctx, st, slot, 0)
+		require.NoError(t, err)
+		return committee
+	}
+
+	service, tr := minimalTestService(t)
+	// A(94) <- S(95) <- H(96)
+	//      \--- V(97), target {3, A}
+	setupRecentPreStateChain(t, service, []recentPreStateBlock{{94, 'A', 0}, {95, 'S', 'A'}, {96, 'H', 'S'}, {97, 'V', 'A'}}, 'H', 96)
+	service.head.state = upgraded(preState(95, 'S', count))
+	other := preState(94, 'A', count/2)
+	require.NoError(t, tr.db.SaveState(ctx, other, [32]byte{'A'}))
+
+	voted := util.NewBeaconBlock()
+	voted.Block.Slot = 97
+	votedBlock, err := blocks.NewSignedBeaconBlock(voted)
+	require.NoError(t, err)
+	require.NoError(t, service.saveInitSyncBlock(ctx, [32]byte{'V'}, votedBlock))
+
+	headTarget := &ethpb.Checkpoint{Epoch: cfg.PQForkEpoch, Root: bytesutil.PadTo([]byte{'S'}, 32)}
+	require.NotNil(t, service.getRecentPreState(ctx, headTarget))
+
+	target := &ethpb.Checkpoint{Epoch: cfg.PQForkEpoch, Root: bytesutil.PadTo([]byte{'A'}, 32)}
+	committee := committeeAt(upgraded(other), 97)
+	require.NotEqual(t, len(committeeAt(service.head.state, 97)), len(committee))
+	targetState, err := service.AttestationTargetState(ctx, target)
+	require.NoError(t, err)
+	require.Equal(t, true, slices.Equal(committee, committeeAt(targetState, 97)), "the target state has other committees")
+
+	bits := bitfield.NewBitlist(uint64(len(committee)))
+	bits.SetBitAt(0, true)
+	committeeBits := primitives.NewAttestationCommitteeBitsPQ()
+	committeeBits.SetBitAt(0, true)
+	require.NoError(t, service.OnAttestation(ctx, &ethpb.AttestationPQ{
+		AggregationBits: bits,
+		CommitteeBits:   committeeBits,
+		Signatures:      [][]byte{make([]byte, fieldparams.XMSSSignatureLength)},
+		Data: &ethpb.AttestationData{
+			Slot:            97,
+			BeaconBlockRoot: bytesutil.PadTo([]byte{'V'}, 32),
+			Source:          &ethpb.Checkpoint{Root: make([]byte, 32)},
+			Target:          target,
+		},
+	}, 0))
 }
 
 func TestService_GetRecentPreState_NextEpochDifferentShuffling(t *testing.T) {
