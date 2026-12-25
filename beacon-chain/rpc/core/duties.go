@@ -279,6 +279,10 @@ func AttestationDependentRoot(s state.ReadOnlyBeaconState, epoch primitives.Epoc
 	if epoch <= 1 {
 		return nil, errors.New("epoch <= 1 requires genesis block root from DB")
 	}
+	// The PQ upgrade draws the duties of its epoch from the last block before it.
+	if epoch == params.BeaconConfig().PQForkEpoch {
+		return ProposalDependentRoot(s, epoch)
+	}
 	prevEpochStartSlot, err := slots.EpochStart(epoch.Sub(1))
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "Could not obtain epoch's start slot: %v", err)

@@ -1052,3 +1052,51 @@ func Test_logHeadEventError(t *testing.T) {
 		require.LogsContain(t, hook, "Could not notify event feed of new chain head")
 	})
 }
+
+// The duties of the first PQ epoch depend on the last block before the fork.
+func TestHeadEventDependentRoots_LastBlockBeforePQForkChanges(t *testing.T) {
+	const forkEpoch = 3
+	params.SetupTestConfigCleanup(t)
+	cfg := params.BeaconConfig().Copy()
+	cfg.PQForkEpoch = forkEpoch
+	params.OverrideBeaconConfig(cfg)
+	ctx := t.Context()
+	srv := testServiceWithDB(t)
+	fc := srv.cfg.ForkChoiceStore
+	forkSlot := cfg.SlotsPerEpoch.Mul(forkEpoch)
+	insert := func(slot primitives.Slot, root, parent byte) {
+		st, block, err := prepareForkchoiceState(ctx, slot, [32]byte{root}, [32]byte{parent}, [32]byte{root}, &ethpb.Checkpoint{}, &ethpb.Checkpoint{})
+		require.NoError(t, err)
+		require.NoError(t, fc.InsertNode(ctx, st, block))
+	}
+	voteSlot := forkSlot
+	requireRoots := func(epoch primitives.Epoch, voted, previous, current byte) {
+		voteSlot += cfg.SlotsPerEpoch
+		fc.ProcessAttestation(ctx, []uint64{0}, [32]byte{voted}, voteSlot, true)
+		head, err := fc.Head(ctx)
+		require.NoError(t, err)
+		require.Equal(t, [32]byte{voted}, head)
+		gotPrevious, gotCurrent, err := srv.headEventDependentRoots(epoch)
+		require.NoError(t, err)
+		require.Equal(t, [32]byte{previous}, gotPrevious)
+		require.Equal(t, [32]byte{current}, gotCurrent)
+	}
+
+	fc.SetVoterBalancesByRooter(func(context.Context, [32]byte, primitives.Epoch) ([]uint64, uint64, error) {
+		return []uint64{32e9}, 0, nil
+	})
+	require.NoError(t, fc.UpdateJustifiedCheckpoint(ctx, &forkchoicetypes.Checkpoint{}))
+	insert(0, 1, 0)
+	insert(cfg.SlotsPerEpoch-1, 2, 1)
+	insert(forkSlot-cfg.SlotsPerEpoch-1, 3, 2)
+	// Two branches with another last block before the fork.
+	insert(forkSlot-1, 4, 3)
+	insert(forkSlot-2, 5, 3)
+	insert(forkSlot, 6, 4)
+	insert(forkSlot+1, 7, 5)
+
+	requireRoots(forkEpoch, 6, 4, 4)
+	requireRoots(forkEpoch, 7, 5, 5)
+	insert(forkSlot+cfg.SlotsPerEpoch, 8, 7)
+	requireRoots(forkEpoch+1, 8, 5, 7)
+}

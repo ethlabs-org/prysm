@@ -111,13 +111,13 @@ func (s *Service) sendStateFeedOnBlock(cfg *postBlockProcessConfig) {
 		optimistic = true
 	}
 	currEpoch := slots.ToEpoch(s.CurrentSlot())
-	currDependenRoot, err := s.cfg.ForkChoiceStore.DependentRoot(currEpoch)
+	currDependenRoot, err := s.cfg.ForkChoiceStore.DependentRoot(dutyDependentEpoch(currEpoch + 1))
 	if err != nil {
 		log.WithError(err).Debug("Could not get dependent root")
 	}
 	prevDependentRoot := [32]byte{}
 	if currEpoch > 0 {
-		prevDependentRoot, err = s.cfg.ForkChoiceStore.DependentRoot(currEpoch - 1)
+		prevDependentRoot, err = s.cfg.ForkChoiceStore.DependentRoot(dutyDependentEpoch(currEpoch))
 		if err != nil {
 			log.WithError(err).Debug("Could not get previous dependent root")
 		}

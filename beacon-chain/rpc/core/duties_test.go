@@ -6,6 +6,7 @@ import (
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/cache"
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/helpers"
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/transition"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/state"
 	"github.com/OffchainLabs/prysm/v7/config/params"
 	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
 	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
@@ -336,4 +337,32 @@ func TestFindValidatorIndexInCommittee(t *testing.T) {
 	assert.Equal(t, uint64(2), findValidatorIndexInCommittee(committee, 30))
 	// Not found returns 0.
 	assert.Equal(t, uint64(0), findValidatorIndexInCommittee(committee, 99))
+}
+
+func TestDependentRoots_PQFork(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+	cfg := params.BeaconConfig().Copy()
+	cfg.GloasForkEpoch, cfg.PQForkEpoch = 0, 3
+	params.OverrideBeaconConfig(cfg)
+	st, _ := util.DeterministicGenesisStateGloas(t, 64)
+	require.NoError(t, st.SetSlot(5*cfg.SlotsPerEpoch))
+	for _, tt := range []struct {
+		epoch primitives.Epoch
+		slot  primitives.Slot
+	}{
+		{epoch: 2, slot: cfg.SlotsPerEpoch - 1},
+		{epoch: 3, slot: 3*cfg.SlotsPerEpoch - 1}, // The upgrade draws the duties from the last block before it.
+		{epoch: 4, slot: 3*cfg.SlotsPerEpoch - 1},
+		{epoch: 5, slot: 4*cfg.SlotsPerEpoch - 1},
+	} {
+		want := [32]byte{byte(tt.epoch)}
+		require.NoError(t, st.UpdateBlockRootAtIndex(uint64(tt.slot), want))
+		for _, root := range []func(state.ReadOnlyBeaconState, primitives.Epoch) ([]byte, error){
+			AttestationDependentRoot, ProposalDependentRootV2, PTCDependentRoot,
+		} {
+			got, err := root(st, tt.epoch)
+			require.NoError(t, err)
+			require.Equal(t, want, [32]byte(got))
+		}
+	}
 }

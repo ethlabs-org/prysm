@@ -431,6 +431,15 @@ func (s *Service) notifyNewHeadV2Event(
 	return nil
 }
 
+// dutyDependentEpoch returns the epoch whose dependent root is that of the duties of epoch.
+func dutyDependentEpoch(epoch primitives.Epoch) primitives.Epoch {
+	// The PQ upgrade draws the duties of its epoch from the last block before it. Epochs 0 and 1 use the genesis block.
+	if epoch > 1 && epoch == params.BeaconConfig().PQForkEpoch {
+		return epoch
+	}
+	return epoch - 1
+}
+
 // headEventDependentRoots computes the previous/current duty dependent roots shared by the
 // head and head_v2 events for the given head epoch, falling back to the origin root.
 // Note that the return values can be differently named depending on the context
@@ -438,7 +447,7 @@ func (s *Service) notifyNewHeadV2Event(
 //
 // All dependent roots use the genesis block root in the case of underflow.
 func (s *Service) headEventDependentRoots(currEpoch primitives.Epoch) (previousDutyDependentRoot, currentDutyDependentRoot [32]byte, err error) {
-	currentDutyDependentRoot, err = s.DependentRoot(currEpoch)
+	currentDutyDependentRoot, err = s.DependentRoot(dutyDependentEpoch(currEpoch + 1))
 	if err != nil {
 		return [32]byte{}, [32]byte{}, errors.Wrap(err, "could not get duty dependent root")
 	}
@@ -446,7 +455,7 @@ func (s *Service) headEventDependentRoots(currEpoch primitives.Epoch) (previousD
 		currentDutyDependentRoot = s.originBlockRoot
 	}
 	if currEpoch > 0 {
-		previousDutyDependentRoot, err = s.DependentRoot(currEpoch.Sub(1))
+		previousDutyDependentRoot, err = s.DependentRoot(dutyDependentEpoch(currEpoch))
 		if errors.Is(err, doublylinkedtree.ErrNilNode) {
 			return [32]byte{}, [32]byte{}, errDependentRootBeforeForkchoice
 		}
