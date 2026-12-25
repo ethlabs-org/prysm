@@ -6,7 +6,6 @@ import (
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/state/stateutil"
 	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
 	"github.com/OffchainLabs/prysm/v7/crypto/hash"
-	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
 )
 
 const (
@@ -14,21 +13,6 @@ const (
 	legacyVRFRootDomain    = 0x01
 	legacyDepositDomain    = 0x02
 )
-
-var xmssDepositPrefix = make([]byte, stateutil.XMSSPubkeyPrefixLength)
-
-// Spec: is_legacy_pubkey
-func IsLegacyPubkey(pubkey []byte) bool {
-	return len(pubkey) != fieldparams.BLSPubkeyLength || !bytes.Equal(pubkey[:stateutil.XMSSPubkeyPrefixLength], xmssDepositPrefix)
-}
-
-// Spec: compute_deposit_pubkey, returned in the padded form the state holds
-func DepositPubkeyPQ(pubkey, withdrawalCredentials []byte) [fieldparams.BLSPubkeyLength]byte {
-	if IsLegacyPubkey(pubkey) {
-		return LegacyDepositPubkey(pubkey, withdrawalCredentials)
-	}
-	return bytesutil.ToBytes48(pubkey)
-}
 
 // Spec: the derived public key of process_legacy_deposits, returned in the padded form the state holds
 func LegacyDepositPubkey(pubkey, withdrawalCredentials []byte) [fieldparams.BLSPubkeyLength]byte {

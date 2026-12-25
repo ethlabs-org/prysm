@@ -354,6 +354,7 @@ type BeaconChainConfig struct {
 	MaxAttesterSlashingSignaturesPerBlock     uint64           `yaml:"MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK" spec:"true"`
 	MaxOrbitAttestationSignaturesPerBlock     uint64           `yaml:"MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK" spec:"true"`
 	MaxAttesterSlashingsPQ                    uint64           `yaml:"MAX_ATTESTER_SLASHINGS_IZAR" spec:"true"`
+	MaxPendingDepositsPerEpochPQ              uint64           `yaml:"MAX_PENDING_DEPOSITS_PER_EPOCH_IZAR" spec:"true"`
 	CoreSize                                  uint64           `yaml:"CORE_SIZE" spec:"true"`
 	MaxEffectiveBalanceIzar                   uint64           `yaml:"MAX_EFFECTIVE_BALANCE_IZAR" spec:"true"`
 	OrbitSize                                 uint64           `yaml:"ORBIT_SIZE" spec:"true"`

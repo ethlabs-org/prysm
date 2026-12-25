@@ -394,6 +394,7 @@ var mainnetBeaconConfig = &BeaconChainConfig{
 	MaxAttesterSlashingSignaturesPerBlock:     128,
 	MaxOrbitAttestationSignaturesPerBlock:     128,
 	MaxAttesterSlashingsPQ:                    64,
+	MaxPendingDepositsPerEpochPQ:              128,
 	CoreSize:                                  7168,
 	MaxEffectiveBalanceIzar:                   8192_000_000_000,
 	OrbitSize:                                 1024,

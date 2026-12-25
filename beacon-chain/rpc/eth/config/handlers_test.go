@@ -178,6 +178,7 @@ func TestGetSpec(t *testing.T) {
 	config.UnsetDepositRequestsStartIndex = 91
 	config.MaxDepositRequestsPerPayload = 92
 	config.MaxPendingDepositsPerEpoch = 93
+	config.MaxPendingDepositsPerEpochPQ = 117
 	config.MaxBlobCommitmentsPerBlock = 94
 	config.MaxBytesPerTransaction = 95
 	config.MaxExtraDataBytes = 96
@@ -635,6 +636,8 @@ func TestGetSpec(t *testing.T) {
 				assert.Equal(t, "92", v)
 			case "MAX_PENDING_DEPOSITS_PER_EPOCH":
 				assert.Equal(t, "93", v)
+			case "MAX_PENDING_DEPOSITS_PER_EPOCH_IZAR":
+				assert.Equal(t, "117", v)
 			case "MAX_BLOBS_PER_BLOCK_ELECTRA":
 				assert.Equal(t, "9", v)
 			case "MAX_REQUEST_BLOB_SIDECARS_ELECTRA":

@@ -1,10 +1,12 @@
 package gloas_test
 
 import (
+	"encoding/binary"
 	"slices"
 	"sync"
 	"testing"
 
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/electra"
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/gloas"
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/helpers"
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/transition"
@@ -13,8 +15,10 @@ import (
 	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
 	"github.com/OffchainLabs/prysm/v7/config/params"
 	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
 	enginev1 "github.com/OffchainLabs/prysm/v7/proto/engine/v1"
 	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/runtime/version"
 	"github.com/OffchainLabs/prysm/v7/testing/require"
 )
 
@@ -227,4 +231,133 @@ func TestUpgradeToPQ_SameUpgradeSameResult(t *testing.T) {
 	}
 	require.Equal(t, parentRoot, stateRoot(t, parent))
 	require.Equal(t, parentRoot, stateRoot(t, stored))
+}
+
+func upgradedState(t *testing.T) state.BeaconState { return upgraded(t, hezeState(t), testForkSlot(t)) }
+
+// lateDeposit is what an accepted late registration leaves in the queue.
+func lateDeposit(key, address, amount uint64, sweepThreshold uint16, slot primitives.Slot) *ethpb.PendingDeposit {
+	pubkey := registeredKey(key)
+	credentials := testCredentials(params.BeaconConfig().CompoundingWithdrawalPrefixByte, address)
+	binary.LittleEndian.PutUint16(credentials[1:], sweepThreshold)
+	return &ethpb.PendingDeposit{
+		PublicKey: pubkey[:], WithdrawalCredentials: credentials, Amount: amount, Slot: slot,
+		Signature: bytesutil.PadTo(testXMSSKey(key+1<<32), fieldparams.BLSSignatureLength),
+	}
+}
+
+func finalize(t *testing.T, st state.BeaconState, epoch primitives.Epoch) {
+	require.NoError(t, st.SetFinalizedCheckpoint(&ethpb.Checkpoint{Epoch: epoch, Root: make([]byte, fieldparams.RootLength)}))
+}
+
+func processQueue(t *testing.T, st state.BeaconState) {
+	require.NoError(t, electra.ProcessPendingDeposits(t.Context(), st, primitives.Gwei(testValidators*32*increment)))
+}
+
+// Final entries are applied in order up to the limit, and the first one that is not final stops the rest.
+func TestProcessPendingDepositsPQ_Queue(t *testing.T) {
+	limit := int(params.BeaconConfig().MaxPendingDepositsPerEpochPQ)
+	const finalSlot = testForkEpoch * 32
+	queue := func(st state.BeaconState, count int) {
+		var deposits []*ethpb.PendingDeposit
+		for i := range uint64(count) {
+			deposits = append(deposits, lateDeposit(1000+i, 200, 2048*increment, 2048, testForkSlot(t)))
+		}
+		require.NoError(t, st.SetPendingDeposits(deposits))
+	}
+	base := upgradedState(t)
+	require.Equal(t, primitives.Slot(finalSlot), testForkSlot(t))
+
+	st := base.Copy()
+	queue(st, 2*limit+1)
+	processQueue(t, st)
+	require.Equal(t, testValidators, st.NumValidators())
+	require.Equal(t, 2*limit+1, len(pendingDeposits(t, st)))
+	finalize(t, st, testForkEpoch)
+	for _, want := range []int{limit, 2 * limit, 2*limit + 1, 2*limit + 1} {
+		processQueue(t, st)
+		require.Equal(t, testValidators+want, st.NumValidators())
+		require.Equal(t, 2*limit+1-want, len(pendingDeposits(t, st)))
+	}
+	for i := range uint64(2*limit + 1) {
+		require.Equal(t, registeredKey(1000+i), st.PubkeyAtIndex(primitives.ValidatorIndex(testValidators+i)))
+	}
+
+	st = base.Copy()
+	queue(st, 4)
+	deposits := pendingDeposits(t, st)
+	deposits[2].Slot++
+	require.NoError(t, st.SetPendingDeposits(deposits))
+	finalize(t, st, testForkEpoch)
+	processQueue(t, st)
+	require.Equal(t, testValidators+2, st.NumValidators())
+	require.DeepEqual(t, deposits[2:], pendingDeposits(t, st))
+}
+
+// The new validator is activated once its eligibility is final, and enters the core within the entry limit.
+func TestProcessPendingDepositsPQ_NewValidator(t *testing.T) {
+	cfg := params.BeaconConfig()
+	const count = 40
+	st := upgradedState(t)
+	deposits := []*ethpb.PendingDeposit{lateDeposit(1000, 200, 40*increment+7, 9000, 0), lateDeposit(1001, 201, 40*increment+7, 33, 0)}
+	for i := range uint64(count - 2) {
+		deposits = append(deposits, lateDeposit(1002+i, 202+i, 32*increment, 64, 0))
+	}
+	require.NoError(t, st.SetPendingDeposits(deposits))
+	finalize(t, st, testForkEpoch)
+	processQueue(t, st)
+	require.Equal(t, testValidators+count, st.NumValidators())
+	for i, want := range [][2]uint64{{8192, 40}, {33, 33}, {64, 32}} {
+		index := primitives.ValidatorIndex(testValidators + i)
+		v, err := st.ValidatorAtIndexReadOnly(index)
+		require.NoError(t, err)
+		require.Equal(t, registeredKey(1000+uint64(i)), v.PublicKey())
+		require.DeepEqual(t, testAddress(200+uint64(i)), v.GetWithdrawalCredentials()[12:])
+		require.Equal(t, want[0]*increment, v.MaxEffectiveBalance())
+		require.Equal(t, want[1]*increment, v.EffectiveBalance())
+		require.Equal(t, deposits[i].Amount, balanceAt(t, st, index))
+		require.Equal(t, false, v.Slashed())
+		for _, epoch := range []primitives.Epoch{v.ActivationEligibilityEpoch(), v.ActivationEpoch(), v.ExitEpoch(), v.WithdrawableEpoch()} {
+			require.Equal(t, cfg.FarFutureEpoch, epoch)
+		}
+		vrfRoot, err := st.VrfRootAtIndex(index)
+		require.NoError(t, err)
+		require.DeepEqual(t, deposits[i].Signature[:fieldparams.VRFNodeLength], vrfRoot[:])
+	}
+
+	lateInCore := func(epoch primitives.Epoch) (late int) {
+		set, err := st.AttestingSet(epoch)
+		require.NoError(t, err)
+		for _, i := range set.Core {
+			if i >= testValidators {
+				late++
+			}
+		}
+		return late
+	}
+	const eligible = testForkEpoch + 1
+	activation := helpers.ActivationExitEpoch(eligible + 1)
+	previous := 0
+	for epoch := primitives.Epoch(testForkEpoch + 1); epoch < activation+4; epoch++ {
+		var err error
+		st, err = transition.ProcessSlots(t.Context(), st, cfg.SlotsPerEpoch.Mul(uint64(epoch)))
+		require.NoError(t, err)
+		require.NoError(t, st.SetLatestBlockHeader(newBlockHeader(st.Slot())))
+		finalize(t, st, epoch-1)
+		v, err := st.ValidatorAtIndexReadOnly(testValidators)
+		require.NoError(t, err)
+		require.Equal(t, primitives.Epoch(eligible), v.ActivationEligibilityEpoch())
+		if epoch > eligible+1 {
+			require.Equal(t, activation, v.ActivationEpoch())
+		}
+		late := lateInCore(epoch)
+		if epoch < activation {
+			require.Equal(t, 0, late)
+			continue
+		}
+		require.Equal(t, true, late > previous && late < count, "%d late validators in the core of epoch %d", late, epoch)
+		limit := uint64(helpers.ExitChurnLimitForVersion(version.PQ, testRegistered*32*increment))
+		require.Equal(t, true, uint64(late)*32*increment <= limit*uint64(epoch-activation+1))
+		previous = late
+	}
 }

@@ -3,7 +3,6 @@ package electra
 import (
 	"encoding/binary"
 
-	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/helpers"
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/state"
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/state/stateutil"
 	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
@@ -14,16 +13,6 @@ import (
 	"github.com/OffchainLabs/prysm/v7/time/slots"
 	"github.com/pkg/errors"
 )
-
-// Spec: compute_deposit_vrf_root
-func depositVRFRootPQ(deposit *ethpb.PendingDeposit) [fieldparams.VRFNodeLength]byte {
-	if helpers.IsLegacyPubkey(deposit.PublicKey) {
-		return helpers.LegacyVRFRoot(deposit.PublicKey)
-	}
-	var root [fieldparams.VRFNodeLength]byte
-	copy(root[:], deposit.Signature)
-	return root
-}
 
 // Spec: get_validator_from_deposit
 func validatorFromDepositPQ(pubkey, withdrawalCredentials []byte, amount uint64) (*ethpb.Validator, uint64) {
@@ -45,21 +34,10 @@ func validatorFromDepositPQ(pubkey, withdrawalCredentials []byte, amount uint64)
 	}, sweepThreshold
 }
 
-// Spec: apply_pending_deposit
+// Every pending deposit is from a late registration of an unused public key, so it creates a validator.
 func applyPendingDepositPQ(st state.BeaconState, deposit *ethpb.PendingDeposit) error {
-	pubkey := helpers.DepositPubkeyPQ(deposit.PublicKey, deposit.WithdrawalCredentials)
-	if index, ok := st.ValidatorIndexByPubkey(pubkey); ok {
-		return helpers.IncreaseBalance(st, index, deposit.Amount)
-	}
-	if len(deposit.WithdrawalCredentials) > 0 && deposit.WithdrawalCredentials[0] == params.BeaconConfig().BLSWithdrawalPrefixByte {
-		return nil
-	}
-	exitEpoch := params.BeaconConfig().FarFutureEpoch
-	// A legacy key can never sign, so its validator is exited at once without using exit churn.
-	if helpers.IsLegacyPubkey(deposit.PublicKey) {
-		exitEpoch = slots.ToEpoch(st.Slot())
-	}
-	return AddValidatorToRegistryPQ(st, pubkey, depositVRFRootPQ(deposit), deposit.WithdrawalCredentials, deposit.Amount, exitEpoch)
+	pubkey, vrfRoot := bytesutil.ToBytes48(deposit.PublicKey), [fieldparams.VRFNodeLength]byte(deposit.Signature)
+	return AddValidatorToRegistryPQ(st, pubkey, vrfRoot, deposit.WithdrawalCredentials, deposit.Amount, params.BeaconConfig().FarFutureEpoch)
 }
 
 // Spec: add_validator_to_registry
@@ -88,67 +66,27 @@ func AddValidatorToRegistryPQ(
 }
 
 // Spec: process_pending_deposits
-func processPendingDepositsPQ(st state.BeaconState, activeBalance primitives.Gwei) error {
-	nextEpoch := slots.ToEpoch(st.Slot()) + 1
-	depBalToConsume, err := st.DepositBalanceToConsume()
-	if err != nil {
-		return errors.Wrap(err, "could not get deposit balance to consume")
-	}
-	availableForProcessing := depBalToConsume + helpers.ActivationChurnLimitForVersion(st.Version(), activeBalance)
+func processPendingDepositsPQ(st state.BeaconState) error {
 	finalizedSlot, err := slots.EpochStart(st.FinalizedCheckpoint().Epoch)
 	if err != nil {
 		return errors.Wrap(err, "could not get finalized slot")
 	}
-	pendingDeposits, err := st.PendingDeposits()
+	deposits, err := st.PendingDeposits()
 	if err != nil {
 		return err
 	}
-	var (
-		processedAmount     uint64
-		nextDepositIndex    uint64
-		isChurnLimitReached bool
-		toPostpone          []*ethpb.PendingDeposit
-	)
-	for _, deposit := range pendingDeposits {
-		if deposit.Slot > finalizedSlot || nextDepositIndex >= params.BeaconConfig().MaxPendingDepositsPerEpoch {
+	processed := 0
+	for _, deposit := range deposits[:min(uint64(len(deposits)), params.BeaconConfig().MaxPendingDepositsPerEpochPQ)] {
+		if deposit.Slot > finalizedSlot {
 			break
 		}
-		var isExited, isWithdrawn bool
-		if index, found := st.ValidatorIndexByPubkey(helpers.DepositPubkeyPQ(deposit.PublicKey, deposit.WithdrawalCredentials)); found {
-			val, err := st.ValidatorAtIndexReadOnly(index)
-			if err != nil {
-				return errors.Wrap(err, "could not get validator")
-			}
-			isExited = val.ExitEpoch() < params.BeaconConfig().FarFutureEpoch
-			isWithdrawn = val.WithdrawableEpoch() < nextEpoch
+		if err := applyPendingDepositPQ(st, deposit); err != nil {
+			return errors.Wrap(err, "could not apply pending deposit")
 		}
-		switch {
-		case isWithdrawn:
-			if err := applyPendingDepositPQ(st, deposit); err != nil {
-				return errors.Wrap(err, "could not apply pending deposit")
-			}
-		case isExited:
-			toPostpone = append(toPostpone, deposit)
-		default:
-			isChurnLimitReached = primitives.Gwei(processedAmount+deposit.Amount) > availableForProcessing
-			if isChurnLimitReached {
-				break
-			}
-			processedAmount += deposit.Amount
-			if err := applyPendingDepositPQ(st, deposit); err != nil {
-				return errors.Wrap(err, "could not apply pending deposit")
-			}
-		}
-		if isChurnLimitReached {
-			break
-		}
-		nextDepositIndex++
+		processed++
 	}
-	if err := st.SetPendingDeposits(append(pendingDeposits[nextDepositIndex:], toPostpone...)); err != nil {
-		return errors.Wrap(err, "could not set pending deposits")
+	if processed == 0 {
+		return nil
 	}
-	if isChurnLimitReached {
-		return st.SetDepositBalanceToConsume(availableForProcessing - primitives.Gwei(processedAmount))
-	}
-	return st.SetDepositBalanceToConsume(0)
+	return st.SetPendingDeposits(deposits[processed:])
 }

@@ -262,7 +262,7 @@ func ProcessPendingDeposits(ctx context.Context, st state.BeaconState, activeBal
 		return errors.New("nil state")
 	}
 	if st.Version() >= version.PQ {
-		return processPendingDepositsPQ(st, activeBalance)
+		return processPendingDepositsPQ(st)
 	}
 
 	// constants & initializations
