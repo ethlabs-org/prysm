@@ -16,11 +16,9 @@ import (
 // validator deposit path; builders are created and topped up only via
 // BuilderDepositRequest. Deposit requests are queued like in Electra.
 func ProcessDepositRequests(ctx context.Context, beaconState state.BeaconState, requests []*enginev1.DepositRequest) error {
-	if len(requests) == 0 {
+	// The PQ fork processes no deposit requests.
+	if len(requests) == 0 || beaconState.Version() >= version.PQ {
 		return nil
-	}
-	if beaconState.Version() >= version.PQ {
-		return processDepositRequestsPQ(beaconState, requests)
 	}
 
 	for _, request := range requests {
