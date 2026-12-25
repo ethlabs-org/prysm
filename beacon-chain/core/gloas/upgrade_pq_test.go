@@ -93,4 +93,24 @@ func TestUpgradeToPQ_SiblingBranchCommittees(t *testing.T) {
 	for _, ptc := range window[cfg.SlotsPerEpoch:] {
 		require.Equal(t, false, slices.Contains(ptc.ValidatorIndices, 0))
 	}
+
+	// The committees from before the upgrade have the same seed.
+	seed, err := helpers.Seed(second, cfg.PQForkEpoch, cfg.DomainBeaconAttester)
+	require.NoError(t, err)
+	committee, err := helpers.ComputeCommittee(want, seed, 0, uint64(cfg.SlotsPerEpoch))
+	require.NoError(t, err)
+	for range 5 {
+		helpers.ClearCache()
+		require.NoError(t, helpers.UpdateCommitteeCache(ctx, preState(0xbb, 1), cfg.PQForkEpoch))
+		committees, err := helpers.BeaconCommittees(ctx, second, forkSlot)
+		require.NoError(t, err)
+		require.Equal(t, 1, len(committees))
+		require.Equal(t, true, slices.Equal(committee, committees[0]), "BeaconCommittees returned other committees")
+
+		helpers.ClearCache()
+		require.NoError(t, helpers.UpdateCommitteeCache(ctx, preState(0xbb, 1), cfg.PQForkEpoch))
+		fromState, err := helpers.BeaconCommitteeFromState(ctx, second, forkSlot, 0)
+		require.NoError(t, err)
+		require.Equal(t, true, slices.Equal(committee, fromState), "BeaconCommitteeFromState returned another committee")
+	}
 }
