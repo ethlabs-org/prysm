@@ -552,6 +552,7 @@ func ClearCache() {
 	committeeCache.Clear()
 	syncCommitteeCache.Clear()
 	balanceCache.Clear()
+	stakeCache.Clear()
 }
 
 // ComputeCommittee returns the requested shuffled committee out of the total committees using
