@@ -9,7 +9,9 @@ import (
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/epoch/precompute"
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/gloas"
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/pq"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/time"
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/state"
+	"github.com/OffchainLabs/prysm/v7/config/params"
 	"github.com/OffchainLabs/prysm/v7/consensus-types/interfaces"
 	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
 	"github.com/OffchainLabs/prysm/v7/monitoring/tracing/trace"
@@ -192,13 +194,18 @@ func processEpochGloas(ctx context.Context, state state.BeaconState) error {
 			return err
 		}
 	}
-	if err := gloas.ProcessProposerLookahead(ctx, state); err != nil {
-		return err
-	}
 	if state.Version() == version.PQ {
-		if err := pq.ProcessAttestingSetUpdate(state); err != nil {
+		// The proposers, the core and the orbit of the epoch after next are drawn from the same candidates.
+		epoch := time.CurrentEpoch(state) + params.BeaconConfig().MinSeedLookahead + 1
+		candidates := pq.AttestingCandidates(state, epoch)
+		if err := gloas.ProcessProposerLookaheadFrom(state, candidates.Indices()); err != nil {
+			return err
+		}
+		if err := pq.ProcessAttestingSetUpdate(state, candidates); err != nil {
 			return errors.Wrap(err, "could not update attesting set")
 		}
+	} else if err := gloas.ProcessProposerLookahead(ctx, state); err != nil {
+		return err
 	}
 	return gloas.ProcessPTCWindow(ctx, state)
 }

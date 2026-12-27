@@ -6,6 +6,7 @@ import (
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/helpers"
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/state"
 	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
 	"github.com/OffchainLabs/prysm/v7/monitoring/tracing/trace"
 	"github.com/OffchainLabs/prysm/v7/time/slots"
 	"github.com/pkg/errors"
@@ -22,6 +23,17 @@ func ProcessProposerLookahead(ctx context.Context, state state.BeaconState) erro
 		return errors.New("nil state")
 	}
 
+	lastEpoch := slots.ToEpoch(state.Slot()).AddEpoch(params.BeaconConfig().MinSeedLookahead).Add(1)
+	indices, err := helpers.ActiveNonSlashedValidatorIndices(ctx, state, lastEpoch)
+	if err != nil {
+		return err
+	}
+	return ProcessProposerLookaheadFrom(state, indices)
+}
+
+// ProcessProposerLookaheadFrom is ProcessProposerLookahead for a caller that already has the
+// active and unslashed validators of the new last epoch.
+func ProcessProposerLookaheadFrom(state state.BeaconState, indices []primitives.ValidatorIndex) error {
 	lookAhead, err := state.ProposerLookahead()
 	if err != nil {
 		return errors.Wrap(err, "could not get proposer lookahead")
@@ -29,10 +41,6 @@ func ProcessProposerLookahead(ctx context.Context, state state.BeaconState) erro
 	lastEpochStart := len(lookAhead) - int(params.BeaconConfig().SlotsPerEpoch)
 	copy(lookAhead[:lastEpochStart], lookAhead[params.BeaconConfig().SlotsPerEpoch:])
 	lastEpoch := slots.ToEpoch(state.Slot()).AddEpoch(params.BeaconConfig().MinSeedLookahead).Add(1)
-	indices, err := helpers.ActiveNonSlashedValidatorIndices(ctx, state, lastEpoch)
-	if err != nil {
-		return err
-	}
 	lastEpochProposers, err := helpers.PrecomputeProposerIndices(state, indices, lastEpoch)
 	if err != nil {
 		return errors.Wrap(err, "could not precompute proposer indices")

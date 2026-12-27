@@ -22,9 +22,19 @@ type candidate struct {
 	exiting  bool
 }
 
+// Candidates are the validators that the proposers, the core and the orbit of an epoch are drawn from.
+type Candidates []candidate
+
+// Indices returns the validator indices of the candidates, in increasing order.
+func (cs Candidates) Indices() []primitives.ValidatorIndex {
+	return candidateIndices(cs)
+}
+
+// AttestingCandidates reads the whole registry.
+//
 // Spec: get_attesting_candidates
-func attestingCandidates(st state.ReadOnlyBeaconState, epoch primitives.Epoch) ([]candidate, error) {
-	candidates := make([]candidate, 0, st.NumValidators())
+func AttestingCandidates(st state.ReadOnlyBeaconState, epoch primitives.Epoch) Candidates {
+	candidates := make(Candidates, 0, st.NumValidators())
 	for idx, val := range st.ValidatorsReadOnlySeq() {
 		if helpers.IsActiveNonSlashedValidatorUsingTrie(val, epoch) {
 			candidates = append(candidates, candidate{
@@ -34,20 +44,7 @@ func attestingCandidates(st state.ReadOnlyBeaconState, epoch primitives.Epoch) (
 			})
 		}
 	}
-	return candidates, nil
-}
-
-// Spec: get_attesting_candidates
-func AttestingCandidates(st state.ReadOnlyBeaconState, epoch primitives.Epoch) ([]primitives.ValidatorIndex, error) {
-	candidates, err := attestingCandidates(st, epoch)
-	if err != nil {
-		return nil, err
-	}
-	indices := make([]primitives.ValidatorIndex, len(candidates))
-	for i, c := range candidates {
-		indices[i] = c.index
-	}
-	return indices, nil
+	return candidates
 }
 
 // Spec: get_core_rank
@@ -101,7 +98,7 @@ func updateCore(st state.BeaconState, epoch primitives.Epoch, candidates []candi
 		core = append(core, candidate{index: idx, balance: val.EffectiveBalance()})
 	}
 	if len(core) > 0 && helpers.IsInInactivityLeak(time.PrevEpoch(st), st.FinalizedCheckpointEpoch()) {
-		return coreIndices(core), nil
+		return candidateIndices(core), nil
 	}
 
 	carry, err := st.CoreEntryBalance()
@@ -161,12 +158,12 @@ func updateCore(st state.BeaconState, epoch primitives.Epoch, candidates []candi
 	}
 	core = append(core, admitted...)
 	rankCandidates(seed, core)
-	return coreIndices(core), nil
+	return candidateIndices(core), nil
 }
 
-func coreIndices(core []candidate) []primitives.ValidatorIndex {
-	indices := make([]primitives.ValidatorIndex, len(core))
-	for i, c := range core {
+func candidateIndices(candidates []candidate) []primitives.ValidatorIndex {
+	indices := make([]primitives.ValidatorIndex, len(candidates))
+	for i, c := range candidates {
 		indices[i] = c.index
 	}
 	return indices
@@ -206,13 +203,11 @@ func computeAttestingSet(st state.ReadOnlyBeaconState, epoch primitives.Epoch, c
 	}, nil
 }
 
+// ProcessAttestingSetUpdate takes the attesting candidates of the epoch after next, read after the effective balance updates.
+//
 // Spec: process_attesting_set_update
-func ProcessAttestingSetUpdate(st state.BeaconState) error {
+func ProcessAttestingSetUpdate(st state.BeaconState, candidates Candidates) error {
 	epoch := time.CurrentEpoch(st) + params.BeaconConfig().MinSeedLookahead + 1
-	candidates, err := attestingCandidates(st, epoch)
-	if err != nil {
-		return err
-	}
 	core, err := updateCore(st, epoch, candidates)
 	if err != nil {
 		return err
@@ -238,20 +233,15 @@ func InitializeAttestingSets(st state.BeaconState) error {
 			return err
 		}
 	}
-	candidates, err := attestingCandidates(st, current)
-	if err != nil {
-		return err
-	}
+	candidates := AttestingCandidates(st, current)
 	seed, err := helpers.Seed(st, current, params.BeaconConfig().DomainOrbit)
 	if err != nil {
 		return err
 	}
-	core := coreIndices(topCandidates(seed, slices.DeleteFunc(slices.Clone(candidates), func(c candidate) bool { return c.exiting })))
+	core := candidateIndices(topCandidates(seed, slices.DeleteFunc(slices.Clone(candidates), func(c candidate) bool { return c.exiting })))
 	for _, epoch := range []primitives.Epoch{current, current + 1} {
 		if epoch != current {
-			if candidates, err = attestingCandidates(st, epoch); err != nil {
-				return err
-			}
+			candidates = AttestingCandidates(st, epoch)
 		}
 		set, err := computeAttestingSet(st, epoch, core, candidates)
 		if err != nil {
