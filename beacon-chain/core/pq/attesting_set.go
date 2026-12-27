@@ -207,11 +207,16 @@ func computeAttestingSet(st state.ReadOnlyBeaconState, epoch primitives.Epoch, c
 }
 
 // Spec: process_attesting_set_update
-func ProcessAttestingSetUpdate(st state.BeaconState) error {
+func ProcessAttestingSetUpdate(st state.BeaconState, indices []primitives.ValidatorIndex) error {
 	epoch := time.CurrentEpoch(st) + params.BeaconConfig().MinSeedLookahead + 1
-	candidates, err := attestingCandidates(st, epoch)
-	if err != nil {
-		return err
+	// Proposer lookahead just selected the active, unslashed validators for this epoch.
+	candidates := make([]candidate, len(indices))
+	for i, idx := range indices {
+		val, err := st.ValidatorAtIndexReadOnly(idx)
+		if err != nil {
+			return err
+		}
+		candidates[i] = candidate{index: idx, balance: val.EffectiveBalance(), exiting: val.ExitEpoch() != params.BeaconConfig().FarFutureEpoch}
 	}
 	core, err := updateCore(st, epoch, candidates)
 	if err != nil {

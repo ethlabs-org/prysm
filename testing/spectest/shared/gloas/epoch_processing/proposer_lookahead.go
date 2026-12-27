@@ -25,7 +25,7 @@ func RunProposerLookaheadTests(t *testing.T, config string) {
 
 func processProposerLookaheadWrapper(t *testing.T, st state.BeaconState) (state.BeaconState, error) {
 	ctx := t.Context()
-	if err := gloas.ProcessProposerLookahead(ctx, st); err != nil {
+	if _, err := gloas.ProcessProposerLookahead(ctx, st); err != nil {
 		return nil, err
 	}
 	return st, nil

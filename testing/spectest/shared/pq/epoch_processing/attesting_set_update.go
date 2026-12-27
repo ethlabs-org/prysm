@@ -5,7 +5,9 @@ import (
 	"testing"
 
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/pq"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/time"
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/state"
+	"github.com/OffchainLabs/prysm/v7/config/params"
 	"github.com/OffchainLabs/prysm/v7/runtime/version"
 	"github.com/OffchainLabs/prysm/v7/testing/require"
 	"github.com/OffchainLabs/prysm/v7/testing/spectest/utils"
@@ -23,5 +25,10 @@ func RunAttestingSetUpdateTests(t *testing.T, config string) {
 }
 
 func processAttestingSetUpdate(_ *testing.T, st state.BeaconState) (state.BeaconState, error) {
-	return st, pq.ProcessAttestingSetUpdate(st)
+	epoch := time.CurrentEpoch(st) + params.BeaconConfig().MinSeedLookahead + 1
+	indices, err := pq.AttestingCandidates(st, epoch)
+	if err != nil {
+		return nil, err
+	}
+	return st, pq.ProcessAttestingSetUpdate(st, indices)
 }

@@ -24,7 +24,8 @@ func TestProcessProposerLookahead_ExcludesSlashedValidators(t *testing.T) {
 	// validator that is guaranteed to be selected, then verify the filtered
 	// version drops it.
 	baseline := st.Copy()
-	require.NoError(t, gloas.ProcessProposerLookahead(ctx, baseline))
+	_, err := gloas.ProcessProposerLookahead(ctx, baseline)
+	require.NoError(t, err)
 	baseLookahead, err := baseline.ProposerLookahead()
 	require.NoError(t, err)
 
@@ -33,7 +34,8 @@ func TestProcessProposerLookahead_ExcludesSlashedValidators(t *testing.T) {
 	validators[target].Slashed = true
 	require.NoError(t, st.SetValidators(validators))
 
-	require.NoError(t, gloas.ProcessProposerLookahead(ctx, st))
+	_, err = gloas.ProcessProposerLookahead(ctx, st)
+	require.NoError(t, err)
 	filtered, err := st.ProposerLookahead()
 	require.NoError(t, err)
 
