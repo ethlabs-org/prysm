@@ -24,51 +24,66 @@ const consolidationMarkerLength = fieldparams.ValidatorPQDataLength - fieldparam
 // process_validator_pq_registration_request. Invalid requests are ignored.
 //
 // Spec: https://github.com/ethereum/consensus-specs/blob/v1.7.0/specs/heze/beacon-chain.md#new-process_validator_pq_registration_request
+//
+// The checks that read only validators run here, request by request. Those that read the
+// registrations, the uniqueness of the PQ public key and the self-registration of a consolidation
+// target, run in the state for all requests of the payload at once, in order: they read no
+// validator, and these requests change no validator, so the order of checks gives the same result.
 func ProcessValidatorPQRegistrationRequests(st state.BeaconState, reqs []*enginev1.ValidatorPQRegistrationRequest) error {
+	regs := make([]*ethpb.ValidatorPQRegistration, 0, len(reqs))
 	for _, req := range reqs {
-		if err := processValidatorPQRegistrationRequest(st, req); err != nil {
+		reg, err := validatorPQRegistration(st, req)
+		if err != nil {
 			return err
 		}
+		if reg != nil {
+			regs = append(regs, reg)
+		}
+	}
+	if len(regs) == 0 {
+		return nil
+	}
+	if _, err := st.ApplyValidatorPQRegistrations(regs); err != nil {
+		return fmt.Errorf("apply validator pq registrations: %w", err)
 	}
 	return nil
 }
 
-// processValidatorPQRegistrationRequest applies a single validator PQ registration request.
-// The uniqueness of the PQ public key and the self-registration of a consolidation target
-// are checked by the state setter.
-func processValidatorPQRegistrationRequest(st state.BeaconState, req *enginev1.ValidatorPQRegistrationRequest) error {
+// validatorPQRegistration returns the registration that a request asks for, or nil when a check
+// on the validators rejects it.
+func validatorPQRegistration(st state.BeaconState, req *enginev1.ValidatorPQRegistrationRequest) (*ethpb.ValidatorPQRegistration, error) {
 	if req == nil {
-		return errors.New("nil validator pq registration request")
+		return nil, errors.New("nil validator pq registration request")
 	}
 
 	if len(req.PqData) != fieldparams.ValidatorPQDataLength {
-		return fmt.Errorf("invalid validator pq data length %d", len(req.PqData))
+		return nil, fmt.Errorf("invalid validator pq data length %d", len(req.PqData))
 	}
 
 	if len(req.SweepThreshold) != fieldparams.SweepThresholdLength {
-		return fmt.Errorf("invalid sweep threshold length %d", len(req.SweepThreshold))
+		return nil, fmt.Errorf("invalid sweep threshold length %d", len(req.SweepThreshold))
 	}
 
 	idx, ok := st.ValidatorIndexByPubkey(bytesutil.ToBytes48(req.ValidatorPubkey))
 	if !ok {
-		return nil
+		return nil, nil
 	}
 
 	val, err := st.ValidatorAtIndexReadOnly(idx)
 	if err != nil {
-		return fmt.Errorf("validator at index %d: %w", idx, err)
+		return nil, fmt.Errorf("validator at index %d: %w", idx, err)
 	}
 
 	if val.ExitEpoch() != params.BeaconConfig().FarFutureEpoch {
-		return nil
+		return nil, nil
 	}
 
 	if !val.HasExecutionWithdrawalCredentials() {
-		return nil
+		return nil, nil
 	}
 
 	if !bytes.Equal(val.GetWithdrawalCredentials()[12:], req.SourceAddress) {
-		return nil
+		return nil, nil
 	}
 
 	reg := &ethpb.ValidatorPQRegistration{
@@ -82,38 +97,34 @@ func processValidatorPQRegistrationRequest(st state.BeaconState, req *enginev1.V
 	if isZero(req.PqData[:consolidationMarkerLength]) {
 		targetIdx, ok := st.ValidatorIndexByPubkey(bytesutil.ToBytes48(req.PqData[consolidationMarkerLength:]))
 		if !ok {
-			return nil
+			return nil, nil
 		}
 
 		if targetIdx == idx {
-			return nil
+			return nil, nil
 		}
 
 		if !isZero(req.SweepThreshold) {
-			return nil
+			return nil, nil
 		}
 
 		target, err := st.ValidatorAtIndexReadOnly(targetIdx)
 		if err != nil {
-			return fmt.Errorf("validator at index %d: %w", targetIdx, err)
+			return nil, fmt.Errorf("validator at index %d: %w", targetIdx, err)
 		}
 
 		if !helpers.IsActiveValidatorUsingTrie(target, time.CurrentEpoch(st)) {
-			return nil
+			return nil, nil
 		}
 		if target.ExitEpoch() != params.BeaconConfig().FarFutureEpoch {
-			return nil
+			return nil, nil
 		}
 
 		reg.PqData = make([]byte, fieldparams.ValidatorPQDataLength)
 		reg.TargetIndex = targetIdx
 	}
 
-	if _, err := st.SetValidatorPQRegistration(reg); err != nil {
-		return fmt.Errorf("set validator pq registration: %w", err)
-	}
-
-	return nil
+	return reg, nil
 }
 
 // ProcessBuilderPQRegistrationRequests applies builder PQ registration requests, following

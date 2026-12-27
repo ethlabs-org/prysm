@@ -30,6 +30,7 @@ go_library(
 go_test(
     name = "go_default_test",
     srcs = [
+        "pq_registration_batch_test.go",
         "pq_registration_test.go",
         "pq_removal_test.go",
         "upgrade_test.go",

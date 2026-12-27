@@ -3,6 +3,7 @@ package state_native_test
 import (
 	"testing"
 
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/state"
 	state_native "github.com/OffchainLabs/prysm/v7/beacon-chain/state/state-native"
 	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
 	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
@@ -39,25 +40,34 @@ func consolidation(idx, target primitives.ValidatorIndex) *ethpb.ValidatorPQRegi
 	}
 }
 
-func TestSetValidatorPQRegistration(t *testing.T) {
+// applyOne applies a single registration and reports whether it was written.
+func applyOne(st state.BeaconState, reg *ethpb.ValidatorPQRegistration) (bool, error) {
+	written, err := st.ApplyValidatorPQRegistrations([]*ethpb.ValidatorPQRegistration{reg})
+	if err != nil {
+		return false, err
+	}
+	return written[0], nil
+}
+
+func TestApplyValidatorPQRegistrations(t *testing.T) {
 	t.Run("self registrations", func(t *testing.T) {
 		st, err := util.NewBeaconStateHeze()
 		require.NoError(t, err)
 
-		ok, err := st.SetValidatorPQRegistration(selfRegistration(3, 1))
+		ok, err := applyOne(st, selfRegistration(3, 1))
 		require.NoError(t, err)
 		require.Equal(t, true, ok)
 
 		// Same PQ public key as validator 3.
-		ok, err = st.SetValidatorPQRegistration(selfRegistration(5, 1))
+		ok, err = applyOne(st, selfRegistration(5, 1))
 		require.NoError(t, err)
 		require.Equal(t, false, ok)
 
-		ok, err = st.SetValidatorPQRegistration(selfRegistration(7, 2))
+		ok, err = applyOne(st, selfRegistration(7, 2))
 		require.NoError(t, err)
 		require.Equal(t, true, ok)
 
-		ok, err = st.SetValidatorPQRegistration(selfRegistration(3, 4))
+		ok, err = applyOne(st, selfRegistration(3, 4))
 		require.NoError(t, err)
 		require.Equal(t, true, ok)
 
@@ -72,19 +82,19 @@ func TestSetValidatorPQRegistration(t *testing.T) {
 		st, err := util.NewBeaconStateHeze()
 		require.NoError(t, err)
 
-		ok, err := st.SetValidatorPQRegistration(selfRegistration(1, 1))
+		ok, err := applyOne(st, selfRegistration(1, 1))
 		require.NoError(t, err)
 		require.Equal(t, true, ok)
 
 		sameKey := selfRegistration(2, 1)
 		sameKey.PqData[fieldparams.PQPubkeyLength-1] = 9
-		ok, err = st.SetValidatorPQRegistration(sameKey)
+		ok, err = applyOne(st, sameKey)
 		require.NoError(t, err)
 		require.Equal(t, true, ok)
 
 		sameKey = selfRegistration(3, 1)
 		sameKey.PqData[fieldparams.PQPubkeyLength] = 9
-		ok, err = st.SetValidatorPQRegistration(sameKey)
+		ok, err = applyOne(st, sameKey)
 		require.NoError(t, err)
 		require.Equal(t, false, ok)
 	})
@@ -94,33 +104,33 @@ func TestSetValidatorPQRegistration(t *testing.T) {
 		require.NoError(t, err)
 
 		// Target 1 has not registered.
-		ok, err := st.SetValidatorPQRegistration(consolidation(2, 1))
+		ok, err := applyOne(st, consolidation(2, 1))
 		require.NoError(t, err)
 		require.Equal(t, false, ok)
 
-		ok, err = st.SetValidatorPQRegistration(selfRegistration(1, 1))
+		ok, err = applyOne(st, selfRegistration(1, 1))
 		require.NoError(t, err)
 		require.Equal(t, true, ok)
 
-		ok, err = st.SetValidatorPQRegistration(consolidation(2, 1))
+		ok, err = applyOne(st, consolidation(2, 1))
 		require.NoError(t, err)
 		require.Equal(t, true, ok)
 
 		// Target 2 is registered, but as a consolidation.
-		ok, err = st.SetValidatorPQRegistration(consolidation(3, 2))
+		ok, err = applyOne(st, consolidation(3, 2))
 		require.NoError(t, err)
 		require.Equal(t, false, ok)
 
 		// Several consolidations share zero PQ data.
-		ok, err = st.SetValidatorPQRegistration(consolidation(3, 1))
+		ok, err = applyOne(st, consolidation(3, 1))
 		require.NoError(t, err)
 		require.Equal(t, true, ok)
 
 		// A consolidation overwrites a self registration.
-		ok, err = st.SetValidatorPQRegistration(selfRegistration(4, 4))
+		ok, err = applyOne(st, selfRegistration(4, 4))
 		require.NoError(t, err)
 		require.Equal(t, true, ok)
-		ok, err = st.SetValidatorPQRegistration(consolidation(4, 1))
+		ok, err = applyOne(st, consolidation(4, 1))
 		require.NoError(t, err)
 		require.Equal(t, true, ok)
 
@@ -139,15 +149,15 @@ func TestSetValidatorPQRegistration(t *testing.T) {
 
 		reg := selfRegistration(1, 1)
 		reg.PqData = reg.PqData[1:]
-		_, err = st.SetValidatorPQRegistration(reg)
+		_, err = applyOne(st, reg)
 		require.ErrorContains(t, "invalid validator pq data length", err)
 
 		reg = selfRegistration(1, 1)
 		reg.SweepThreshold = nil
-		_, err = st.SetValidatorPQRegistration(reg)
+		_, err = applyOne(st, reg)
 		require.ErrorContains(t, "invalid sweep threshold length", err)
 
-		_, err = st.SetValidatorPQRegistration(nil)
+		_, err = applyOne(st, nil)
 		require.ErrorContains(t, "nil validator pq registration", err)
 	})
 }
@@ -191,7 +201,7 @@ func TestRemovePQRegistration_MovesLastIntoGap(t *testing.T) {
 	st, err := util.NewBeaconStateHeze()
 	require.NoError(t, err)
 	for i := byte(1); i <= 3; i++ {
-		_, err := st.SetValidatorPQRegistration(selfRegistration(primitives.ValidatorIndex(i), i))
+		_, err := applyOne(st, selfRegistration(primitives.ValidatorIndex(i), i))
 		require.NoError(t, err)
 		_, err = st.SetBuilderPQRegistration([48]byte{i}, [40]byte{i}, primitives.Slot(i))
 		require.NoError(t, err)
@@ -217,7 +227,7 @@ func TestRemovePQRegistration_MovesLastIntoGap(t *testing.T) {
 func TestPQRegistrations_CopyOnWrite(t *testing.T) {
 	st, err := util.NewBeaconStateHeze()
 	require.NoError(t, err)
-	_, err = st.SetValidatorPQRegistration(selfRegistration(1, 1))
+	_, err = applyOne(st, selfRegistration(1, 1))
 	require.NoError(t, err)
 	_, err = st.SetBuilderPQRegistration([48]byte{1}, [40]byte{1}, 1)
 	require.NoError(t, err)
@@ -225,7 +235,7 @@ func TestPQRegistrations_CopyOnWrite(t *testing.T) {
 	require.NoError(t, err)
 
 	cp := st.Copy()
-	_, err = cp.SetValidatorPQRegistration(selfRegistration(2, 2))
+	_, err = applyOne(cp, selfRegistration(2, 2))
 	require.NoError(t, err)
 	require.NoError(t, cp.RemoveValidatorPQRegistration(1))
 	require.NoError(t, cp.RemoveBuilderPQRegistration([48]byte{1}))
@@ -253,7 +263,7 @@ func TestPQRegistrations_HashTreeRoot(t *testing.T) {
 	require.NoError(t, err)
 
 	for i := byte(1); i <= 3; i++ {
-		_, err := st.SetValidatorPQRegistration(selfRegistration(primitives.ValidatorIndex(i), i))
+		_, err := applyOne(st, selfRegistration(primitives.ValidatorIndex(i), i))
 		require.NoError(t, err)
 		_, err = st.SetBuilderPQRegistration([48]byte{i}, [40]byte{i}, primitives.Slot(i))
 		require.NoError(t, err)
@@ -287,7 +297,7 @@ func TestPQRegistrations_NotSupportedBeforeHeze(t *testing.T) {
 	require.ErrorContains(t, "not supported", err)
 	_, err = st.BuilderPQRegistrations()
 	require.ErrorContains(t, "not supported", err)
-	_, err = st.SetValidatorPQRegistration(selfRegistration(0, 1))
+	_, err = applyOne(st, selfRegistration(0, 1))
 	require.ErrorContains(t, "not supported", err)
 	_, err = st.SetBuilderPQRegistration([48]byte{1}, [40]byte{1}, 1)
 	require.ErrorContains(t, "not supported", err)

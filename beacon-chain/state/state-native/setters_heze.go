@@ -21,66 +21,108 @@ func (b *BeaconState) replaceSharedField(field types.FieldIndex) {
 	b.markFieldAsDirty(field)
 }
 
-// SetValidatorPQRegistration inserts or overwrites the PQ registration of reg.ValidatorIndex.
-// A registration whose target is the validator itself is rejected when another validator
-// already registered the same PQ public key. A registration whose target is another validator
-// (a consolidation) is rejected when that target has not registered for itself.
-// It reports whether the registration was written.
-func (b *BeaconState) SetValidatorPQRegistration(reg *ethpb.ValidatorPQRegistration) (bool, error) {
+// ApplyValidatorPQRegistrations inserts or overwrites, in order, the PQ registration of each
+// reg.ValidatorIndex. A registration whose target is the validator itself is rejected when another
+// validator already registered the same PQ public key. A registration whose target is another
+// validator (a consolidation) is rejected when that target has not registered for itself.
+// Each registration sees the writes of the ones before it. It goes over the list once and copies
+// it at most once, however many registrations there are, and reports which ones were written.
+func (b *BeaconState) ApplyValidatorPQRegistrations(regs []*ethpb.ValidatorPQRegistration) ([]bool, error) {
 	if b.version < version.Heze {
-		return false, errNotSupported("SetValidatorPQRegistration", b.version)
+		return nil, errNotSupported("ApplyValidatorPQRegistrations", b.version)
 	}
 
-	if reg == nil {
-		return false, errors.New("nil validator pq registration")
-	}
+	for _, reg := range regs {
+		if reg == nil {
+			return nil, errors.New("nil validator pq registration")
+		}
 
-	if len(reg.PqData) != fieldparams.ValidatorPQDataLength {
-		return false, fmt.Errorf("invalid validator pq data length %d", len(reg.PqData))
-	}
+		if len(reg.PqData) != fieldparams.ValidatorPQDataLength {
+			return nil, fmt.Errorf("invalid validator pq data length %d", len(reg.PqData))
+		}
 
-	if len(reg.SweepThreshold) != fieldparams.SweepThresholdLength {
-		return false, fmt.Errorf("invalid sweep threshold length %d", len(reg.SweepThreshold))
+		if len(reg.SweepThreshold) != fieldparams.SweepThresholdLength {
+			return nil, fmt.Errorf("invalid sweep threshold length %d", len(reg.SweepThreshold))
+		}
 	}
 
 	b.lock.Lock()
 	defer b.lock.Unlock()
 
-	isConsolidation := reg.TargetIndex != reg.ValidatorIndex
-	targetRegistered := false
-	own := -1
+	// One pass over the list finds what the batch can read: the position of every validator it
+	// names, as registrant or as consolidation target, and how many entries hold each key it
+	// registers. Validators appear at most once in the list, keys of other validators at most once.
+	pos := make(map[primitives.ValidatorIndex]int, 2*len(regs))
+	holders := make(map[[fieldparams.PQPubkeyLength]byte]int, len(regs))
+	for _, reg := range regs {
+		pos[reg.ValidatorIndex] = -1
+		if reg.TargetIndex != reg.ValidatorIndex {
+			pos[reg.TargetIndex] = -1
+		} else {
+			holders[pqPubkey(reg)] = 0
+		}
+	}
 	for i, r := range b.validatorPQRegistrations {
-		if r.ValidatorIndex == reg.ValidatorIndex {
-			own = i
-			continue
+		if p, ok := pos[r.ValidatorIndex]; ok && p < 0 {
+			pos[r.ValidatorIndex] = i
 		}
+		if n, ok := holders[pqPubkey(r)]; ok {
+			holders[pqPubkey(r)] = n + 1
+		}
+	}
 
-		if isConsolidation {
-			if r.ValidatorIndex == reg.TargetIndex && r.TargetIndex == r.ValidatorIndex {
-				targetRegistered = true
+	written := make([]bool, len(regs))
+	list := b.validatorPQRegistrations
+	copied := false
+	for j, reg := range regs {
+		own := pos[reg.ValidatorIndex]
+		if reg.TargetIndex != reg.ValidatorIndex {
+			t := pos[reg.TargetIndex]
+			if t < 0 || list[t].TargetIndex != list[t].ValidatorIndex {
+				continue
 			}
-			continue
+		} else {
+			key := pqPubkey(reg)
+			others := holders[key]
+			if own >= 0 && pqPubkey(list[own]) == key {
+				others--
+			}
+			if others > 0 {
+				continue
+			}
 		}
 
-		if bytes.Equal(r.PqData[:fieldparams.PQPubkeyLength], reg.PqData[:fieldparams.PQPubkeyLength]) {
-			return false, nil
+		// Other states may share the list and its entries: copy the list once, replace entries.
+		if !copied {
+			list = slices.Clone(list)
+			copied = true
 		}
+		entry := reg.Copy()
+		if own >= 0 {
+			if n, ok := holders[pqPubkey(list[own])]; ok {
+				holders[pqPubkey(list[own])] = n - 1
+			}
+			list[own] = entry
+		} else {
+			pos[reg.ValidatorIndex] = len(list)
+			list = append(list, entry)
+		}
+		if n, ok := holders[pqPubkey(entry)]; ok {
+			holders[pqPubkey(entry)] = n + 1
+		}
+		written[j] = true
 	}
 
-	if isConsolidation && !targetRegistered {
-		return false, nil
+	if copied {
+		b.validatorPQRegistrations = list
+		b.replaceSharedField(types.ValidatorPQRegistrations)
 	}
+	return written, nil
+}
 
-	entry := reg.Copy()
-	regs := slices.Clone(b.validatorPQRegistrations)
-	if own >= 0 {
-		regs[own] = entry
-	} else {
-		regs = append(regs, entry)
-	}
-	b.validatorPQRegistrations = regs
-	b.replaceSharedField(types.ValidatorPQRegistrations)
-	return true, nil
+// pqPubkey returns the PQ public key of a registration, the first bytes of its PQ data.
+func pqPubkey(r *ethpb.ValidatorPQRegistration) [fieldparams.PQPubkeyLength]byte {
+	return [fieldparams.PQPubkeyLength]byte(r.PqData[:fieldparams.PQPubkeyLength])
 }
 
 func (b *BeaconState) RemoveValidatorPQRegistration(idx primitives.ValidatorIndex) error {

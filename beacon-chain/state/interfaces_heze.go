@@ -12,7 +12,7 @@ type readOnlyHezeFields interface {
 }
 
 type writeOnlyHezeFields interface {
-	SetValidatorPQRegistration(reg *ethpb.ValidatorPQRegistration) (bool, error)
+	ApplyValidatorPQRegistrations(regs []*ethpb.ValidatorPQRegistration) ([]bool, error)
 	RemoveValidatorPQRegistration(idx primitives.ValidatorIndex) error
 	SetBuilderPQRegistration(pubkey [fieldparams.BLSPubkeyLength]byte, pqData [fieldparams.BuilderPQDataLength]byte, slot primitives.Slot) (bool, error)
 	RemoveBuilderPQRegistration(pubkey [fieldparams.BLSPubkeyLength]byte) error
