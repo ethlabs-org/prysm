@@ -51,7 +51,10 @@ func ProcessAttestationsNoVerifySignatureWithParentSlot(
 		return nil, err
 	}
 	if beaconState.Version() == version.PQ {
-		totalBalance = helpers.TotalActiveStake(beaconState)
+		totalBalance, err = helpers.TotalActiveStake(ctx, beaconState)
+		if err != nil {
+			return nil, err
+		}
 	}
 	for idx, att := range body.Attestations() {
 		beaconState, err = ProcessAttestationNoVerifySignature(ctx, beaconState, att, totalBalance, parentSlot)

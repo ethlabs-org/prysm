@@ -17,6 +17,9 @@ import (
 
 var balanceCache = cache.NewEffectiveBalanceCache()
 
+// From PQ on, the total active balance covers only the attesting set, and this holds the total of all active validators.
+var stakeCache = cache.NewEffectiveBalanceCache()
+
 // TotalBalance returns the total amount at stake in Gwei
 // of input validators.
 //
@@ -106,15 +109,20 @@ func TotalActiveBalance(ctx context.Context, s state.ReadOnlyBeaconState) (uint6
 }
 
 // Spec: get_total_active_stake
-func TotalActiveStake(s state.ReadOnlyBeaconState) uint64 {
-	total := uint64(0)
+func TotalActiveStake(ctx context.Context, s state.ReadOnlyBeaconState) (uint64, error) {
+	sc := stakeCacheFrom(ctx)
+	total, err := sc.Get(s)
+	if err == nil || !errors.Is(err, cache.ErrNotFound) {
+		return total, err
+	}
 	epoch := slots.ToEpoch(s.Slot())
 	for _, val := range s.ValidatorsReadOnlySeq() {
 		if IsActiveValidatorUsingTrie(val, epoch) {
 			total += val.EffectiveBalance()
 		}
 	}
-	return max(params.BeaconConfig().EffectiveBalanceIncrement, total)
+	total = max(params.BeaconConfig().EffectiveBalanceIncrement, total)
+	return total, sc.AddTotalEffectiveBalance(s, total)
 }
 
 // UpdateTotalActiveBalanceCache updates the cache with the given total active balance.

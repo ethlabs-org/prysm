@@ -84,6 +84,18 @@ func TestUpgradeToPQ_SiblingBranchCommittees(t *testing.T) {
 	require.Equal(t, count-1, len(want))
 	require.Equal(t, false, slices.Contains(want, 0))
 
+	// Validator 0 leaves at the upgrade of the second branch. The second pass reads the cache.
+	for range 2 {
+		for _, tt := range []struct {
+			st     state.BeaconState
+			active uint64
+		}{{preState(0xbb, 1), count}, {first, count}, {second, count - 1}} {
+			stake, err := helpers.TotalActiveStake(ctx, tt.st)
+			require.NoError(t, err)
+			require.Equal(t, tt.active*cfg.MinActivationBalance, stake)
+		}
+	}
+
 	active, err = helpers.ActiveValidatorIndices(ctx, second, cfg.PQForkEpoch)
 	require.NoError(t, err)
 	require.Equal(t, true, slices.Equal(want, active), "active indices differ from the attesting set")

@@ -9,6 +9,7 @@ import (
 type caches struct {
 	committee *cache.CommitteeCache
 	balance   *cache.BalanceCache
+	stake     *cache.BalanceCache
 	sync      *cache.SyncCommitteeCache
 }
 
@@ -20,6 +21,7 @@ func WithIsolatedCaches(ctx context.Context) context.Context {
 	return context.WithValue(ctx, cachesKey{}, &caches{
 		committee: cache.NewCommitteesCache(),
 		balance:   cache.NewEffectiveBalanceCache(),
+		stake:     cache.NewEffectiveBalanceCache(),
 		sync:      cache.NewSyncCommittee(),
 	})
 }
@@ -36,6 +38,13 @@ func balanceCacheFrom(ctx context.Context) *cache.BalanceCache {
 		return c.balance
 	}
 	return balanceCache
+}
+
+func stakeCacheFrom(ctx context.Context) *cache.BalanceCache {
+	if c, ok := ctx.Value(cachesKey{}).(*caches); ok {
+		return c.stake
+	}
+	return stakeCache
 }
 
 func syncCommitteeCacheFrom(ctx context.Context) *cache.SyncCommitteeCache {

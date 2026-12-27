@@ -538,6 +538,11 @@ func (s *Service) updateEpochBoundaryCaches(ctx context.Context, st state.ReadOn
 		if _, err := helpers.TotalActiveBalance(slotCtx, st); err != nil {
 			log.WithError(err).Warning("Could not prime total active balance cache")
 		}
+		if st.Version() == version.PQ {
+			if _, err := helpers.TotalActiveStake(slotCtx, st); err != nil {
+				log.WithError(err).Warning("Could not prime total active stake cache")
+			}
+		}
 	}()
 
 	return nil
