@@ -12,6 +12,7 @@ import (
 	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
 	enginev1 "github.com/OffchainLabs/prysm/v7/proto/engine/v1"
 	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/time/slots"
 	"github.com/pkg/errors"
 )
 
@@ -74,6 +75,9 @@ func moveBalanceToDeposit(st state.BeaconState, request *enginev1.ValidatorPQReg
 		return false, nil
 	}
 	if val.Slashed() {
+		return false, nil
+	}
+	if slots.ToEpoch(st.Slot()) >= val.WithdrawableEpoch() {
 		return false, nil
 	}
 	balance, err := st.BalanceAtIndex(index)

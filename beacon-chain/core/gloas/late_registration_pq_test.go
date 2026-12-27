@@ -395,15 +395,22 @@ func requireIgnored(t *testing.T, st state.BeaconState, request *enginev1.Valida
 
 func TestLateRegistration_RequestChecks(t *testing.T) {
 	cfg := params.BeaconConfig()
-	const slashed, poor, exiting, exited, payable = 210, 211, 212, 213, 214
+	const slashed, poor, exiting, exited, payable, withdrawn = 210, 211, 212, 213, 214, 215
 	refund := leftover(300, 1, 300, 40)
 	st := upgraded(t, hezeState(t, withDeposits(refund), func(s *ethpb.BeaconStateHeze) {
 		s.Validators[slashed].Slashed = true
 		s.Validators[slashed].ExitEpoch, s.Validators[slashed].WithdrawableEpoch = testForkEpoch+1, 9000
 		s.Validators[exiting].ExitEpoch, s.Validators[exiting].WithdrawableEpoch = testForkEpoch+3, testForkEpoch+259
 		s.Validators[exited].ExitEpoch, s.Validators[exited].WithdrawableEpoch = testForkEpoch-3, testForkEpoch+253
-		s.Validators[payable].ExitEpoch, s.Validators[payable].WithdrawableEpoch = 1, testForkEpoch-1
 	}), testForkSlot(t))
+	// Set after the upgrade, which sets the withdrawable epoch of unregistered validators itself.
+	// Withdrawable at the fork, so ignored. Withdrawable one epoch later, so it counts.
+	for index, epoch := range map[primitives.ValidatorIndex]primitives.Epoch{withdrawn: testForkEpoch, payable: testForkEpoch + 1} {
+		v, err := st.ValidatorAtIndex(index)
+		require.NoError(t, err)
+		v.ExitEpoch, v.WithdrawableEpoch = 1, epoch
+		require.NoError(t, st.UpdateValidatorAtIndex(index, v))
+	}
 	require.NoError(t, st.UpdateBalancesAtIndex(poor, cfg.MinActivationBalance-1))
 
 	consolidation := lateRequest(200, 1000)
@@ -416,6 +423,7 @@ func TestLateRegistration_RequestChecks(t *testing.T) {
 		"registered in time":    lateRequest(5, 1000),
 		"sender":                otherSender,
 		"slashed":               lateRequest(slashed, 1000),
+		"withdrawable":          lateRequest(withdrawn, 1000),
 		"balance":               lateRequest(poor, 1000),
 		"owner of the leftover": lateRequest(300, 1000),
 	} {
