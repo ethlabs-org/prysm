@@ -143,15 +143,29 @@ func Pack(ctx context.Context, st state.ReadOnlyBeaconState, singles []*ethpb.Si
 			counts.Examined = true
 			break
 		}
-		// Compare only the votes that still fit, then retain the best ones
-		// in the winning group before encoding them in committee order.
+		// Compare reward per signature. When data are scarce, charge each
+		// group at least one place's share of the remaining signatures.
+		places := cfg.MaxAttestationsPQ - uint64(len(atts))
+		var available uint64
+		for _, g := range ordered {
+			available += uint64(len(g.votes))
+		}
+		minCost := uint64(1)
+		if available <= budget {
+			minCost = budget
+		} else if uint64(len(ordered)) > places {
+			minCost = (budget + places - 1) / places
+		}
 		best := 0
 		var highest uint64
+		bestCost := uint64(1)
 		for i, candidate := range ordered {
-			value := candidate.score(budget, orbitBudget, false)
-			if value > highest || (value == highest && slices.Compare(candidate.root[:], ordered[best].root[:]) < 0) {
+			value, count := candidate.score(budget, orbitBudget, false)
+			cost := max(count, minCost)
+			if cmp.Or(cmp.Compare(value*bestCost, highest*cost), cmp.Compare(value, highest), slices.Compare(ordered[best].root[:], candidate.root[:])) > 0 {
 				best = i
 				highest = value
+				bestCost = cost
 			}
 		}
 		if highest == 0 {
@@ -209,7 +223,8 @@ func (g *group) newWeight(index primitives.ValidatorIndex, weights [3]uint64) ui
 	return weight
 }
 
-func (g *group) score(budget, orbitBudget uint64, trim bool) uint64 {
+func (g *group) score(budget, orbitBudget uint64, trim bool) (uint64, uint64) {
+	initial := budget
 	var value uint64
 	for _, v := range g.votes {
 		if budget == 0 || (v.orbit && orbitBudget == 0) {
@@ -230,7 +245,7 @@ func (g *group) score(budget, orbitBudget uint64, trim bool) uint64 {
 			orbitBudget--
 		}
 	}
-	return value
+	return value, initial - budget
 }
 
 // Spec: compute_attestation_groups_for_block caps orbit votes so the rest of a backlog is left to the core.
