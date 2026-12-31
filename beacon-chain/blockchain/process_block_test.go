@@ -3265,6 +3265,51 @@ func TestIsDataAvailable(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("Gloas - every sampled column is needed", func(t *testing.T) {
+		params.SetupTestConfigCleanup(t)
+		startWaiting := make(chan bool)
+		indices := make([]uint64, 0, 127)
+		for i := range uint64(127) {
+			indices = append(indices, i)
+		}
+		ctx, _, service, root, signed := testIsAvailableSetup(t, testIsAvailableParams{
+			options:                 []Option{WithStartWaitingDataColumnSidecars(startWaiting)},
+			columnsToSave:           indices,
+			blobKzgCommitmentsCount: 3,
+		})
+		_, _, err := service.cfg.P2P.UpdateCustodyInfo(0, 128)
+		require.NoError(t, err)
+		cfg := params.BeaconConfig().Copy()
+		cfg.GloasForkEpoch = 0
+		params.OverrideBeaconConfig(cfg)
+
+		block := signed.Block()
+		available, err := service.dataColumnsAvailableNow(ctx, root, block.Slot())
+		require.NoError(t, err)
+		require.Equal(t, false, available)
+
+		parentRoot, stateRoot := block.ParentRoot(), block.StateRoot()
+		bodyRoot, err := block.Body().HashTreeRoot()
+		require.NoError(t, err)
+		_, last := util.CreateTestVerifiedRoDataColumnSidecars(t, []util.DataColumnParam{
+			{Index: 127, Slot: block.Slot(), ProposerIndex: block.ProposerIndex(), ParentRoot: parentRoot[:], StateRoot: stateRoot[:], BodyRoot: bodyRoot[:]},
+		})
+		saved := make(chan struct{})
+		go func() {
+			<-startWaiting
+			close(saved)
+			require.NoError(t, service.dataColumnStorage.Save(last))
+		}()
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		require.NoError(t, service.areDataColumnsAvailable(ctx, root, block.Slot()))
+		select {
+		case <-saved:
+		default:
+			t.Fatal("it did not wait for the last column")
+		}
+	})
+
 	t.Run("Fulu - some columns are definitively missing", func(t *testing.T) {
 		startWaiting := make(chan bool)
 

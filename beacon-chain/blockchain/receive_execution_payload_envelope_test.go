@@ -222,6 +222,42 @@ func TestReceiveExecutionPayloadEnvelope_DuplicateKeepsImportedPayload(t *testin
 }
 
 func TestReceiveExecutionPayloadEnvelope(t *testing.T) {
+	t.Run("payload that lacks a column is imported once it is stored", func(t *testing.T) {
+		params.SetupTestConfigCleanup(t)
+		cfg := params.BeaconConfig().Copy()
+		cfg.GloasForkEpoch = 0
+		params.OverrideBeaconConfig(cfg)
+
+		s, _ := setupGloasService(t, &mockExecution.EngineClient{})
+		s.dataColumnStorage = filesystem.NewEphemeralDataColumnStorage(t)
+		_, _, err := s.cfg.P2P.UpdateCustodyInfo(0, 128)
+		require.NoError(t, err)
+
+		blockRoot := bytesutil.ToBytes32([]byte("envelope-root"))
+		base, blk, signedProto := gloasEnvelopeFixture(t, blockRoot)
+		base.LatestExecutionPayloadBid.BlobKzgCommitments = [][]byte{make([]byte, 48)}
+		insertGloasBlock(t, s, base, blk, blockRoot)
+		save := func(from, to uint64) {
+			for i := from; i < to; i++ {
+				column, err := blocks.NewRODataColumnGloasWithRoot(&ethpb.DataColumnSidecarGloas{
+					Index: i, Slot: 5, BeaconBlockRoot: blockRoot[:], Column: [][]byte{make([]byte, 2048)}, KzgProofs: [][]byte{make([]byte, 48)},
+				}, blockRoot)
+				require.NoError(t, err)
+				require.NoError(t, s.dataColumnStorage.Save([]blocks.VerifiedRODataColumn{blocks.NewVerifiedRODataColumn(column)}))
+			}
+		}
+		save(0, 127)
+
+		signed, err := blocks.WrappedROSignedExecutionPayloadEnvelope(signedProto)
+		require.NoError(t, err)
+		require.ErrorContains(t, "data columns unavailable", s.ReceiveExecutionPayloadEnvelope(t.Context(), signed))
+		require.Equal(t, false, s.HasFullNode(blockRoot))
+
+		save(127, 128)
+		require.NoError(t, s.ReceiveExecutionPayloadEnvelope(t.Context(), signed))
+		require.Equal(t, true, s.HasFullNode(blockRoot))
+	})
+
 	t.Run("stored envelope survives an engine error and is imported on retry", func(t *testing.T) {
 		engine := &mockExecution.EngineClient{ErrNewPayload: execution.ErrHTTPTimeout}
 		s, _ := setupGloasService(t, engine)

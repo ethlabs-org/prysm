@@ -978,7 +978,8 @@ func (s *Service) dataColumnsAvailableNow(ctx context.Context, root [fieldparams
 	if err != nil {
 		return false, errors.Wrap(err, "peer info")
 	}
-	if s.dataColumnStorage.Summary(root).Count() >= peerdas.MinimumColumnCountToReconstruct() {
+	// From Gloas on, every sampled column is needed.
+	if slots.ToEpoch(slot) < params.BeaconConfig().GloasForkEpoch && s.dataColumnStorage.Summary(root).Count() >= peerdas.MinimumColumnCountToReconstruct() {
 		return true, nil
 	}
 	missing, err := missingDataColumnIndices(s.dataColumnStorage, root, peerInfo.CustodyColumns)
@@ -1031,6 +1032,10 @@ func (s *Service) areDataColumnsAvailable(
 	storedDataColumnsCount := summary.Count()
 
 	minimumColumnCountToReconstruct := peerdas.MinimumColumnCountToReconstruct()
+	if blockEpoch >= params.BeaconConfig().GloasForkEpoch {
+		// From Gloas on, columns are not reconstructed, so every sampled column is needed.
+		minimumColumnCountToReconstruct = fieldparams.NumberOfColumns
+	}
 
 	// As soon as we have enough data column sidecars, we can reconstruct the missing ones.
 	// We don't need to wait for the rest of the data columns to declare the block as available.

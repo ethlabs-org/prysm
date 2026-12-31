@@ -24,6 +24,7 @@ import (
 	"github.com/OffchainLabs/prysm/v7/crypto/rand"
 	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
 	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/runtime/version"
 	goPeer "github.com/libp2p/go-libp2p/core/peer"
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
@@ -65,6 +66,8 @@ type DataColumnSidecarsParams struct {
 //     or retrieved in step 2. Stop once either all requested sidecars are retrieved,
 //     or enough sidecars are available (from storage, step 2, and step 3) to reconstruct
 //     the requested ones.
+//
+// From Gloas on, nothing is reconstructed: only step 2's request to peers runs, and step 3 is skipped.
 func FetchDataColumnSidecars(
 	params DataColumnSidecarsParams,
 	roBlocks []blocks.ROBlock,
@@ -130,6 +133,17 @@ func FetchDataColumnSidecars(
 	directSidecarsByRoot, err := requestDirectSidecarsFromPeers(params, slotByRoot, requestedIndices, slotsWithCommitments, storedIndicesByRoot, incompleteRoots, blockByRoot)
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "request direct sidecars from peers")
+	}
+
+	// From Gloas on, columns are not reconstructed: return the requested columns that were found.
+	if roBlocks[blockCount-1].Version() >= version.Gloas {
+		sidecarsByRoot, missingByRoot, err := assembleAvailableSidecars(params.Storage, requestedIndices, incompleteRoots, directSidecarsByRoot)
+		if err != nil {
+			return nil, nil, errors.Wrap(err, "assemble available sidecars")
+		}
+
+		maps.Copy(result, sidecarsByRoot)
+		return result, missingByRoot, nil
 	}
 
 	// Merge sidecars in storage and those received from peers. Reconstruct if needed.

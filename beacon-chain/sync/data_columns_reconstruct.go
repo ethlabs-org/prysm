@@ -39,8 +39,8 @@ func (s *Service) processDataColumnSidecarsFromReconstruction(ctx context.Contex
 			}
 		}
 
-		// Return early if reconstruction is not needed.
-		if !s.shouldReconstruct(root) {
+		// Return early if reconstruction is not needed. From Gloas on, columns are not reconstructed.
+		if isGloas || !s.shouldReconstruct(root) {
 			return nil, nil
 		}
 

@@ -12,13 +12,14 @@ import (
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/db/filesystem"
 	dbtest "github.com/OffchainLabs/prysm/v7/beacon-chain/db/testing"
 	p2ptest "github.com/OffchainLabs/prysm/v7/beacon-chain/p2p/testing"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/startup"
 	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
 	"github.com/OffchainLabs/prysm/v7/config/params"
 	"github.com/OffchainLabs/prysm/v7/consensus-types/blocks"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
 	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
 	"github.com/OffchainLabs/prysm/v7/testing/require"
 	"github.com/OffchainLabs/prysm/v7/testing/util"
-	logTest "github.com/sirupsen/logrus/hooks/test"
 )
 
 func TestProcessDataColumnSidecarsFromReconstruction(t *testing.T) {
@@ -131,108 +132,80 @@ func TestProcessDataColumnSidecarsFromReconstruction(t *testing.T) {
 	})
 }
 
-func TestProcessDataColumnSidecarsFromReconstruction_Gloas(t *testing.T) {
-	const blobCount = 4
-
-	ctx := t.Context()
+// gloasBlockWithColumns returns a Gloas block whose bid carries the commitments of real blobs, with all its columns.
+// The cells and proofs come from the Fulu generator.
+func gloasBlockWithColumns(t *testing.T, blobCount int, slot primitives.Slot) (blocks.ROBlock, []blocks.VerifiedRODataColumn) {
+	t.Helper()
 	require.NoError(t, kzg.Start())
-
-	// Build real cells and proofs with the Fulu generator, then re-wrap them as Gloas sidecars
-	// committed to a Gloas block whose bid carries the commitments.
-	_, _, fuluSidecars := util.GenerateTestFuluBlockWithSidecars(t, blobCount)
+	fuluBlock, _, fuluSidecars := util.GenerateTestFuluBlockWithSidecars(t, blobCount, util.WithSlot(slot))
 	require.Equal(t, fieldparams.NumberOfColumns, len(fuluSidecars))
-	commitments, err := fuluSidecars[0].KzgCommitments()
+	commitments, err := fuluBlock.Block().Body().BlobKzgCommitments()
 	require.NoError(t, err)
 
-	params.SetupTestConfigCleanup(t)
-	cfg := params.BeaconConfig().Copy()
-	cfg.FuluForkEpoch = 0
-	cfg.GloasForkEpoch = 0
-	params.OverrideBeaconConfig(cfg)
-
 	blockPb := util.NewBeaconBlockGloas()
-	blockPb.Block.Slot = fuluSidecars[0].Slot()
+	blockPb.Block.Slot = slot
 	blockPb.Block.Body.SignedExecutionPayloadBid.Message.BlobKzgCommitments = commitments
 	signedBlock, err := blocks.NewSignedBeaconBlock(blockPb)
 	require.NoError(t, err)
-	root, err := signedBlock.Block().HashTreeRoot()
+	roBlock, err := blocks.NewROBlock(signedBlock)
 	require.NoError(t, err)
 
-	gloasSidecars := make([]blocks.VerifiedRODataColumn, 0, len(fuluSidecars))
+	root := roBlock.Root()
+	sidecars := make([]blocks.VerifiedRODataColumn, 0, len(fuluSidecars))
 	for _, sidecar := range fuluSidecars {
 		ro, err := blocks.NewRODataColumnGloasWithRoot(&ethpb.DataColumnSidecarGloas{
 			Index:           sidecar.Index(),
-			Slot:            sidecar.Slot(),
+			Slot:            slot,
 			BeaconBlockRoot: root[:],
 			Column:          sidecar.Column(),
 			KzgProofs:       sidecar.KzgProofs(),
 		}, root)
 		require.NoError(t, err)
-		gloasSidecars = append(gloasSidecars, blocks.NewVerifiedRODataColumn(ro))
+		sidecars = append(sidecars, blocks.NewVerifiedRODataColumn(ro))
 	}
+	return roBlock, sidecars
+}
 
-	minimumCount := peerdas.MinimumColumnCountToReconstruct()
+// From Gloas on, a node that holds enough columns to reconstruct the others publishes, imports and returns none of them.
+func TestNoReconstruction_Gloas(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+	cfg := params.BeaconConfig().Copy()
+	cfg.FuluForkEpoch = 0
+	cfg.GloasForkEpoch = 0
+	params.OverrideBeaconConfig(cfg)
+	roBlock, sidecars := gloasBlockWithColumns(t, 4, 1)
+	root := roBlock.Root()
 
-	// newService wires a service with the partial broadcaster enabled and exactly enough columns
-	// received and stored to allow reconstruction. The block is saved to the DB only on request.
-	newService := func(t *testing.T, saveBlock bool) (*Service, *p2ptest.TestP2P, *mockChain.ChainService) {
-		beaconDB := dbtest.SetupDB(t)
-		if saveBlock {
-			require.NoError(t, beaconDB.SaveBlock(ctx, signedBlock))
-		}
-
-		chainService := &mockChain.ChainService{}
-		p2p := p2ptest.NewTestP2P(t)
-		p2p.EnablePartialColumnBroadcaster()
-		storage := filesystem.NewEphemeralDataColumnStorage(t)
-
-		service := NewService(
-			ctx,
-			WithP2P(p2p),
-			WithDatabase(beaconDB),
-			WithDataColumnStorage(storage),
-			WithChainService(chainService),
-			WithOperationNotifier(chainService.OperationNotifier()),
-		)
-
-		received := gloasSidecars[:minimumCount]
-		require.NoError(t, service.receiveDataColumnSidecars(ctx, received))
-		require.NoError(t, storage.Save(received))
-		require.Equal(t, minimumCount, uint64(len(chainService.DataColumns)))
-
-		return service, p2p, chainService
-	}
-
-	t.Run("block in db seeds bid commitments and broadcasts partial columns", func(t *testing.T) {
-		service, p2p, chainService := newService(t, true)
-
-		require.NoError(t, service.processDataColumnSidecarsFromReconstruction(ctx, gloasSidecars[0]))
-
-		require.Equal(t, true, p2p.BroadcastCalled.Load())
-		partials := p2p.BroadcastedPartialColumns()
-		require.NotEqual(t, 0, len(partials))
-		for _, partial := range partials {
-			require.Equal(t, true, partial.IsGloas())
-			got, err := partial.KzgCommitments()
+	for _, count := range []int{fieldparams.NumberOfColumns / 2, fieldparams.NumberOfColumns - 1} {
+		t.Run(fmt.Sprintf("%d stored columns", count), func(t *testing.T) {
+			ctx := t.Context()
+			beaconDB := dbtest.SetupDB(t)
+			require.NoError(t, beaconDB.SaveBlock(ctx, roBlock))
+			chainService := &mockChain.ChainService{}
+			p2p := p2ptest.NewTestP2P(t)
+			p2p.EnablePartialColumnBroadcaster()
+			_, _, err := p2p.UpdateCustodyInfo(0, fieldparams.NumberOfColumns)
 			require.NoError(t, err)
-			require.DeepEqual(t, commitments, got)
-			require.Equal(t, true, service.hasSeenDataColumnRootIndex(root, partial.Index()))
-		}
-		// One partial column per reconstructed column we needed, on top of the ones received up front.
-		require.Equal(t, int(minimumCount)+len(partials), len(chainService.DataColumns))
-	})
+			storage := filesystem.NewEphemeralDataColumnStorage(t)
+			require.NoError(t, storage.Save(sidecars[:count]))
+			service := NewService(ctx, WithP2P(p2p), WithDatabase(beaconDB), WithDataColumnStorage(storage), WithChainService(chainService),
+				WithOperationNotifier(chainService.OperationNotifier()))
 
-	t.Run("block missing from db skips partial columns but still broadcasts full columns", func(t *testing.T) {
-		hook := logTest.NewGlobal()
-		service, p2p, chainService := newService(t, false)
+			// This returns only after the random delay before a reconstruction.
+			require.NoError(t, service.processDataColumnSidecarsFromReconstruction(ctx, sidecars[0]))
+			require.Equal(t, false, p2p.BroadcastCalled.Load())
+			require.Equal(t, 0, len(p2p.BroadcastedPartialColumns()))
+			require.Equal(t, 0, len(chainService.DataColumns))
 
-		require.NoError(t, service.processDataColumnSidecarsFromReconstruction(ctx, gloasSidecars[0]))
-
-		require.LogsContain(t, hook, "Failed to get bid commitments for reconstructed Gloas columns")
-		require.Equal(t, true, p2p.BroadcastCalled.Load())
-		require.Equal(t, 0, len(p2p.BroadcastedPartialColumns()))
-		require.Equal(t, true, len(chainService.DataColumns) > int(minimumCount))
-	})
+			requested := map[uint64]bool{0: true, uint64(count - 1): true, fieldparams.NumberOfColumns - 1: true}
+			fetchParams := DataColumnSidecarsParams{Ctx: ctx, Tor: startup.NewClock(time.Now(), [32]byte{}), P2P: p2p, Storage: storage}
+			found, missing, err := FetchDataColumnSidecars(fetchParams, []blocks.ROBlock{roBlock}, requested)
+			require.NoError(t, err)
+			require.Equal(t, 2, len(found[root]))
+			require.DeepEqual(t, map[uint64]bool{fieldparams.NumberOfColumns - 1: true}, missing[root])
+			require.Equal(t, uint64(count), storage.Summary(root).Count())
+		})
+	}
 }
 
 func TestComputeRandomDelay(t *testing.T) {
