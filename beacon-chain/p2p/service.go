@@ -536,7 +536,11 @@ func (s *Service) connectWithPeer(ctx context.Context, info peer.AddrInfo) error
 	defer cancel()
 
 	if err := s.host.Connect(ctx, info); err != nil {
-		s.downscorePeer(info.ID, "connectionError")
+		// From Gloas on a failed dial is no misbehaviour: the peer may only be restarting, and libp2p already backs off
+		// from dialling it. Counting it made a peer that was down for a few seconds a bad peer for up to an hour.
+		if slots.ToEpoch(slots.CurrentSlot(s.genesisTime)) < params.BeaconConfig().GloasForkEpoch {
+			s.downscorePeer(info.ID, "connectionError")
+		}
 		return errors.Wrap(err, "peer connect")
 	}
 	return nil

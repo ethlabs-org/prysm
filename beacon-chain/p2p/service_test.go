@@ -17,6 +17,7 @@ import (
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/startup"
 	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
 	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
 	"github.com/OffchainLabs/prysm/v7/testing/assert"
 	"github.com/OffchainLabs/prysm/v7/testing/require"
 	prysmTime "github.com/OffchainLabs/prysm/v7/time"
@@ -392,6 +393,38 @@ func TestService_connectWithPeer(t *testing.T) {
 				require.NoError(t, err)
 			}
 		})
+	}
+}
+
+// A peer that cannot be reached, as while it restarts, is not counted as misbehaving: after more failed dials than
+// the bad-responses limit it is still not a bad peer, so it is accepted again once it is back.
+func TestService_connectWithPeer_UnreachableIsNotBad(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+	h, _, _ := createHost(t, 34568)
+	defer func() { require.NoError(t, h.Close()) }()
+	gone, _, _ := createHost(t, 34569)
+	info := peer.AddrInfo{ID: gone.ID(), Addrs: gone.Addrs()}
+	require.NoError(t, gone.Close())
+
+	// The clock is in epoch 0: the last epoch before Gloas, then the first one of Gloas.
+	for _, gloasEpoch := range []primitives.Epoch{1, 0} {
+		cfg := params.BeaconConfig().Copy()
+		cfg.GloasForkEpoch = gloasEpoch
+		params.OverrideBeaconConfig(cfg)
+
+		ps := peers.NewStatus(t.Context(), &peers.StatusConfig{ScorerParams: &scorers.Config{}})
+		s := &Service{host: h, peers: ps, genesisTime: time.Now()}
+		// Ten failed dials, more than any bad-responses threshold Prysm uses.
+		for range 10 {
+			require.NotNil(t, s.connectWithPeer(t.Context(), info), "the peer is down")
+		}
+		require.Equal(t, gloasEpoch == 0, ps.IsBad(info.ID) == nil, "failed dials make a bad peer only before Gloas")
+
+		// A peer with real bad responses is refused in both forks.
+		for range 10 {
+			ps.Scorers().BadResponsesScorer().Increment(info.ID)
+		}
+		require.ErrorContains(t, "bad peer", s.connectWithPeer(t.Context(), info))
 	}
 }
 
